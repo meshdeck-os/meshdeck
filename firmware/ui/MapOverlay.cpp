@@ -3,7 +3,8 @@
 #include <math.h>
 
 // ---- layout (draw and hit-testing must agree) ----
-static const char* const ITEMS[] = { "GPS info", "Center on me", "Set my position here" };
+static const char* const ITEMS[] = { "GPS info", "Center on me", "Set my position here",
+                                     "Drop pin here", "Pins..." };
 static const int N_ITEMS = sizeof(ITEMS) / sizeof(ITEMS[0]);
 
 #define MENU_RH  26
@@ -137,7 +138,78 @@ void MapOverlay::run(UITask& ui, int item, double& clat, double& clon) {
     case 2:   // Set my position here
       openPick();
       break;
+    case 3:   // Drop pin here (at the crosshair)
+      close();
+      ui.dropPin(clat, clon);
+      break;
+    case 4:   // Pins...
+      close();
+      ui.go(SCR_PINS);
+      break;
   }
+}
+
+// ---------------------------------------------------------------- pins
+
+#define PIN_HEAD_DY 10      // head centre above the tip
+#define PIN_HIT_R   13
+
+uint16_t MapOverlay::pinColor(uint8_t type) {
+  switch (type) {
+    case WP_CAMP:  return RGB565(70, 170, 70);
+    case WP_TRAIL: return C_YELLOW;
+    case WP_RPT:   return C_PURPLE;
+    default:       return C_RED;
+  }
+}
+
+void MapOverlay::drawPinIcon(GFXcanvas16& c, int x, int y, uint8_t type, uint16_t outline) {
+  const uint16_t col = pinColor(type);
+  const int hy = y - PIN_HEAD_DY;
+  c.fillCircle(x, hy, 6, outline);                       // contrast ring first
+  c.fillTriangle(x - 5, hy + 2, x + 5, hy + 2, x, y + 1, outline);
+  c.fillTriangle(x - 4, hy + 2, x + 4, hy + 2, x, y - 1, col);
+  c.fillCircle(x, hy, 5, col);
+  c.fillCircle(x, hy, 1, outline);
+}
+
+static void pinXY(const Waypoint& w, double clat, double clon, float scale, int& x, int& y) {
+  double ys = scale / cos(clat * 0.017453292519943295);
+  x = (int)lround((w.lon / 1000000.0 - clon) * scale) + SCREEN_W / 2;
+  y = SCREEN_H / 2 - (int)lround((w.lat / 1000000.0 - clat) * ys);
+}
+
+void MapOverlay::drawPins(UITask& ui, double clat, double clon, float scale, bool labels,
+                          uint16_t outline, uint16_t halo) {
+  GFXcanvas16& c = ui.cv();
+  c.setTextSize(1);
+  for (int i = 0; i < ui.pins.count(); i++) {
+    const Waypoint* w = ui.pins.at(i);
+    int x, y;
+    pinXY(*w, clat, clon, scale, x, y);
+    if (x < -20 || x > SCREEN_W + 20 || y < -10 || y > SCREEN_H + 20) continue;
+    drawPinIcon(c, x, y, w->type, outline);
+    if (labels) {
+      c.setTextColor(halo);
+      c.setCursor(x + 9, y - PIN_HEAD_DY - 2);
+      c.print(w->name);
+      c.setTextColor(pinColor(w->type));
+      c.setCursor(x + 8, y - PIN_HEAD_DY - 3);
+      c.print(w->name);
+    }
+  }
+}
+
+int MapOverlay::pinAt(UITask& ui, int px, int py, double clat, double clon, float scale) {
+  int best = -1, best_d2 = PIN_HIT_R * PIN_HIT_R + 1;
+  for (int i = 0; i < ui.pins.count(); i++) {
+    int x, y;
+    pinXY(*ui.pins.at(i), clat, clon, scale, x, y);
+    int dx = px - x, dy = py - (y - PIN_HEAD_DY / 2);   // anywhere from tip to head
+    int d2 = dx * dx + dy * dy;
+    if (d2 < best_d2) { best_d2 = d2; best = i; }
+  }
+  return best;
 }
 
 void MapOverlay::confirmPick(UITask& ui, double clat, double clon) {
