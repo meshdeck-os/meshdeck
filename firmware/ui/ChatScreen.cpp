@@ -608,7 +608,7 @@ void ChatScreen::infoSave() {
   if (!ui.mesh || !infoHeard(ct)) return;
   if (ui.mesh->addContact(ct)) {
     ui.mesh->saveContacts();
-    ui.toast("Contact saved - you can trace them now", C_GREEN);
+    ui.toast("Contact saved - DM them, then Trace route", C_GREEN);
   } else {
     ui.toast("Contact list full", C_RED);
   }
@@ -618,6 +618,10 @@ void ChatScreen::infoTrace() {
   ContactInfo ct;
   if (!infoContact(ct)) { ui.toast("Sender isn't in your contacts", C_YELLOW); return; }
   ContactInfo* live = ui.contactByPrefix(ct.id.pub_key);
+  if (live && live->out_path_len == 0xFF) {   // saved from an advert: no route learned yet
+    ui.toast("No route yet - send them a DM first", C_YELLOW);
+    return;
+  }
   if (live && ui.startTrace(*live)) { _overlay = OV_NONE; ui.go(SCR_TRACE); }
 }
 
@@ -730,7 +734,15 @@ void ChatScreen::drawMsgInfo() {
   }
 
   ContactInfo ct;
-  if (infoContact(ct)) {
+  if (infoContact(ct) && ct.out_path_len == 0xFF) {
+    // A contact saved from an advert has no route until a DM goes through
+    // (MeshCore learns it from the reply), and Trace needs that route.
+    c.setTextColor(C_FG_FAINT);
+    c.setCursor(8, MI_BTN_Y + 2);
+    c.print("Contact, but no route to them yet:");
+    c.setCursor(8, MI_BTN_Y + 13);
+    c.print("send them a DM, then Trace route works.");
+  } else if (infoContact(ct)) {
     c.drawRoundRect(MI_BTN_X, MI_BTN_Y, MI_BTN_W, MI_BTN_H, 4, C_ACCENT);
     c.setTextColor(C_ACCENT);
     c.setCursor(MI_BTN_X + 10, MI_BTN_Y + 7);
@@ -1535,7 +1547,7 @@ bool ChatScreen::touch(const TouchEvent& e) {
     if (e.kind != TouchEvent::TAP) return true;
     ContactInfo ct;
     if (e.y >= MI_BTN_Y && e.x >= MI_BTN_X && e.x < MI_BTN_X + MI_BTN_W) {
-      if (infoContact(ct)) { infoTrace(); return true; }
+      if (infoContact(ct) && ct.out_path_len != 0xFF) { infoTrace(); return true; }
       if (infoHeard(ct))   { infoSave(); return true; }   // the card then offers Trace
     }
     _overlay = OV_NONE;                     // tap anywhere else closes
