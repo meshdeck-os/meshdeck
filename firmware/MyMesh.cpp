@@ -103,6 +103,11 @@
 
 #define SEND_TIMEOUT_BASE_MILLIS        500
 #define FLOOD_SEND_TIMEOUT_FACTOR       16.0f
+// A flood DM's ACK has to cross the mesh and come back. 16 x airtime is about
+// 4 s at SF7 / BW62.5, far less than a 10-15 hop round trip, so DMs on big
+// meshes showed as failed while still on their way (and got resent). Wait at
+// least this long; a late ACK still marks the message delivered either way.
+#define FLOOD_SEND_TIMEOUT_MIN_MILLIS   30000
 #define DIRECT_SEND_PERHOP_FACTOR       6.0f
 #define DIRECT_SEND_PERHOP_EXTRA_MILLIS 250
 #define LAZY_CONTACTS_WRITE_DELAY       5000
@@ -1183,7 +1188,8 @@ void MyMesh::onTraceRecv(mesh::Packet *packet, uint32_t tag, uint32_t auth_code,
 }
 
 uint32_t MyMesh::calcFloodTimeoutMillisFor(uint32_t pkt_airtime_millis) const {
-  return SEND_TIMEOUT_BASE_MILLIS + (FLOOD_SEND_TIMEOUT_FACTOR * pkt_airtime_millis);
+  uint32_t t = SEND_TIMEOUT_BASE_MILLIS + (FLOOD_SEND_TIMEOUT_FACTOR * pkt_airtime_millis);
+  return t < FLOOD_SEND_TIMEOUT_MIN_MILLIS ? FLOOD_SEND_TIMEOUT_MIN_MILLIS : t;
 }
 uint32_t MyMesh::calcDirectTimeoutMillisFor(uint32_t pkt_airtime_millis, uint8_t path_len) const {
   uint8_t path_hash_count = path_len & 63;
