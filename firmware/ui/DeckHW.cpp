@@ -154,6 +154,9 @@ void DeckHW::setKbLight(uint8_t duty) {
   _kb_duty = duty;
   if (duty > 30) kbWrite(KB_CMD_ALTB_LEVEL, duty);
   kbWrite(KB_CMD_LIGHT, _disp_on ? duty : 0);
+  // At power-on the keyboard's own chip can still be starting up and switch its
+  // light off after this first write, so send it again a few times.
+  if (millis() < 20000) { _kb_resend = 4; _kb_resend_at = millis() + 1500; }
 }
 
 void DeckHW::displayOff() {
@@ -184,6 +187,13 @@ uint8_t DeckHW::readKey() {
   uint32_t now = millis();
   if (now - _last_kb_read < 16) return 0;
   _last_kb_read = now;
+
+  if (_kb_resend && (int32_t)(now - _kb_resend_at) >= 0) {
+    _kb_resend--;
+    _kb_resend_at = now + 1500;
+    if (_kb_duty > 30) kbWrite(KB_CMD_ALTB_LEVEL, _kb_duty);
+    kbWrite(KB_CMD_LIGHT, _disp_on ? _kb_duty : 0);
+  }
 
   if (Wire.requestFrom((uint8_t)TDECK_KB_ADDR, (uint8_t)1) != 1) return 0;
   if (Wire.available()) {

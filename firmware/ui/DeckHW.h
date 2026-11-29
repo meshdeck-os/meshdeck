@@ -111,6 +111,8 @@ private:
   bool _disp_on = true;
   uint8_t _bl_level = 255;
   uint8_t _kb_duty = 0;            // keyboard backlight duty chosen in Settings
+  uint8_t _kb_resend = 0;          // boot re-sends left (the keyboard may reset its light after us)
+  uint32_t _kb_resend_at = 0;
   void kbWrite(uint8_t cmd, uint8_t val);
   bool _snd_on = true;
   uint8_t _snd_vol = 6;
