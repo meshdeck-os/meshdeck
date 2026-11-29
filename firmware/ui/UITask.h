@@ -218,9 +218,17 @@ public:
   void toggleSOS();                    // stop the SOS beacon, or start it (own position, Public)
   bool sosActive() const { return _sos_active; }
   void sendSOSNow();
-  bool startSOSHere(int channel_idx);  // SOS screen: start the beacon on the chosen channel
-  int  sosChannel() const { return _sos_chan; }
+  // #25 phase 3: the SOS screen chooses where (own position or a map pin) and
+  // which channel. Both start the same 2-minute beacon; stop it with toggleSOS().
+  bool startSOSHere(int channel_idx);
+  bool startSOSAt(double lat, double lon, const char* label, int channel_idx);
+  void openSOSFor(int pin_idx);        // SOS screen with "Where" set to this pin
   void fmtOwnSOS(char* out, size_t n, double lat, double lon) const;
+  bool sosAtPin() const { return _sos_pin; }
+  const char* sosLabel() const { return _sos_label; }
+  int  sosChannel() const { return _sos_chan; }
+  void sosPinPos(double& lat, double& lon) const { lat = _sos_lat; lon = _sos_lon; }
+  void fmtPinSOS(char* out, size_t n, const char* label, double lat, double lon) const;
 
   // WiFi + connectivity (T-Deck Plus: built-in GPS, WiFi on the ESP32-S3)
   void loadWifi();
@@ -448,6 +456,9 @@ private:
   uint8_t  _cpu_mhz = 240;          // current CPU clock, for the power saver (#14)
   bool _sos_active = false;
   uint32_t _sos_last = 0;
+  bool _sos_pin = false;                           // anchored to a pin (else own position)
+  double _sos_lat = 0, _sos_lon = 0;
+  char _sos_label[WP_NAME_MAX + 1] = "";
   int  _sos_chan = 0;                              // mesh channel index (0 = Public)
 
   // GPS fix tracking + map hand-off

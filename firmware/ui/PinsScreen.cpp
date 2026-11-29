@@ -39,9 +39,10 @@
 #define PC_RH     22
 
 static const char* const ACTION_LABELS[] = {
-  "Show on map", "Edit name / type", "Set as my position", "Share to channel", "Delete"
+  "Show on map", "Edit name / type", "Set as my position", "Share to channel",
+  "SOS at this pin...", "Delete"
 };
-enum { ACT_SHOW = 0, ACT_EDIT, ACT_MYPOS, ACT_SHARE, ACT_DEL, N_ACTIONS };
+enum { ACT_SHOW = 0, ACT_EDIT, ACT_MYPOS, ACT_SHARE, ACT_SOS, ACT_DEL, N_ACTIONS };
 
 static bool isBackKey(uint8_t k) { return k == 0x1B || k == 0x08 || k == 0x7F || k == '`'; }
 
@@ -157,6 +158,10 @@ void PinsScreen::runAction(int a) {
       _act = 0;
       _top = 0;
       _mode = CHANNEL;
+      break;
+    case ACT_SOS:                           // the SOS screen, with Where = this pin (#25 phase 3)
+      if (ui.sosActive()) { ui.toast("An SOS is already active", C_YELLOW); break; }
+      ui.openSOSFor(_pin);
       break;
     case ACT_DEL:
       _mode = CONFIRM_DEL;
@@ -366,7 +371,7 @@ void PinsScreen::drawActions() {
     c.setTextColor(on ? C_ACCENT : C_FG_FAINT);
     c.setCursor(16, ry + 7);
     c.print(i + 1);
-    c.setTextColor(i == ACT_DEL ? C_RED : (on ? C_FG : C_FG_DIM));
+    c.setTextColor(i == ACT_DEL || i == ACT_SOS ? C_RED : (on ? C_FG : C_FG_DIM));
     c.setCursor(30, ry + 7);
     c.print(ACTION_LABELS[i]);
   }

@@ -462,25 +462,34 @@ private:
   bool   _fresh = false;                     // name is still the default: typing replaces it
 };
 
-// SOS beacon. Idle: pick the channel, see the exact message, then press Start.
-// Active: any press stops it.
+// SOS beacon. Idle: choose where (my position or a map pin) and which channel,
+// see the exact message, then press Start. Active: any press stops it. (#25)
 class SOSScreen : public Screen {
 public:
   SOSScreen(UITask& u) : Screen(u) {}
+  void request(int pin_idx) { _req_pin = pin_idx; _has_req = true; }   // preset "Where"
   void enter() override;
   void draw() override;
   bool key(uint8_t c) override;
   bool nav(NavEvent e) override;
   bool touch(const TouchEvent& e) override;
 private:
+  enum Mode : uint8_t { FORM = 0, PICK_WHERE, PICK_CHAN };
+  bool target(double& lat, double& lon, const char*& pin_name) const;   // false = no position
   void activate(int field);
+  void start();
+  void pick(int list_idx);
+  int  listCount() const;
   void drawActive();
   void drawForm();
-  void drawChannels();
-  bool _picking = false;        // choosing the channel
-  int  _sel = 0;                // form focus: channel / start
+  void drawList();
+  Mode _mode = FORM;
+  int  _sel = 0;                // FORM focus: where / channel / start
+  int  _where = -1;             // -1 = my position, else a pin index
   int  _chan = 0;               // mesh channel index (0 = Public)
-  int  _lsel = 0, _top = 0, _drag_acc = 0;
+  int  _req_pin = -1;
+  bool _has_req = false;
+  int  _lsel = 0, _top = 0, _drag_acc = 0;   // pickers
 };
 
 // ---------------------------------------------------------------- Map download (WiFi)
