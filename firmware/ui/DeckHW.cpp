@@ -137,8 +137,28 @@ void DeckHW::setBacklight(uint8_t level) {
   if (_disp_on) ledcWrite(1, level);
 }
 
+// Keyboard backlight. The keyboard's own firmware takes two commands:
+// 0x01 <duty> sets the light now, 0x02 <duty> sets the level Alt+B turns on
+// (it only accepts > 30). Alt+B keeps toggling the light on the keyboard itself.
+#define KB_CMD_LIGHT      0x01
+#define KB_CMD_ALTB_LEVEL 0x02
+
+void DeckHW::kbWrite(uint8_t cmd, uint8_t val) {
+  Wire.beginTransmission((uint8_t)TDECK_KB_ADDR);
+  Wire.write(cmd);
+  Wire.write(val);
+  Wire.endTransmission();
+}
+
+void DeckHW::setKbLight(uint8_t duty) {
+  _kb_duty = duty;
+  if (duty > 30) kbWrite(KB_CMD_ALTB_LEVEL, duty);
+  kbWrite(KB_CMD_LIGHT, _disp_on ? duty : 0);
+}
+
 void DeckHW::displayOff() {
   if (_disp_on) {
+    if (_kb_duty) kbWrite(KB_CMD_LIGHT, 0);   // don't leave the keys lit all night
     ledcWrite(1, 0);
     _tft->enableSleep(true);
     _disp_on = false;
@@ -152,6 +172,7 @@ void DeckHW::displayOn() {
     _disp_on = true;
     push();
     ledcWrite(1, _bl_level);
+    if (_kb_duty) kbWrite(KB_CMD_LIGHT, _kb_duty);
   }
 }
 
