@@ -105,8 +105,9 @@
 #define FLOOD_SEND_TIMEOUT_FACTOR       16.0f
 // A flood DM's ACK has to cross the mesh and come back. 16 x airtime is about
 // 4 s at SF7 / BW62.5, far less than a 10-15 hop round trip, so DMs on big
-// meshes showed as failed while still on their way (and got resent). Wait at
-// least this long; a late ACK still marks the message delivered either way.
+// meshes showed the red x while still on their way, inviting a duplicate
+// resend. Wait at least this long; a late ACK still marks the message
+// delivered either way.
 #define FLOOD_SEND_TIMEOUT_MIN_MILLIS   30000
 #define DIRECT_SEND_PERHOP_FACTOR       6.0f
 #define DIRECT_SEND_PERHOP_EXTRA_MILLIS 250
