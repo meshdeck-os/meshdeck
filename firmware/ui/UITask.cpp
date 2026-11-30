@@ -2,6 +2,7 @@
 #include "../Battery.h"
 #include "../MyMesh.h"
 #include "AllScreens.h"
+#include "TimeZones.h"
 #include <helpers/TxtDataHelpers.h>
 #include <helpers/AdvertDataHelpers.h>
 #include <helpers/ChannelDetails.h>
@@ -359,6 +360,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   _screens[SCR_FILES]     = new FilesScreen(*this);
   _screens[SCR_UPDATE]    = new UpdateScreen(*this);
   _screens[SCR_TRAILS]    = new TrailsScreen(*this);
+  _screens[SCR_TZ]        = new TimeZoneScreen(*this);
 
 
   termLog(C_TERM_SYS, "MeshDeck v%s on MeshCore %s", MESHDECK_VERSION, FIRMWARE_VERSION);
@@ -1736,10 +1738,18 @@ uint32_t UITask::epochNow() const {
   return mesh ? mesh->getRTCClock()->getCurrentTime() : 0;
 }
 
+int32_t UITask::utcOffsetAt(uint32_t utc) const {
+  return Tz::offsetSec((int)set.tz_zone - 1, set.tz_offset, utc);   // zone 0 = fixed offset
+}
+
+uint32_t UITask::toLocal(uint32_t utc) const {
+  return utc + utcOffsetAt(utc);
+}
+
 uint32_t UITask::localEpoch() const {
   uint32_t e = epochNow();
   if (e < 1000000000) return e;                       // clock not set yet
-  return e + (int32_t)set.tz_offset * 3600;           // apply timezone offset
+  return toLocal(e);                                  // time zone, with daylight saving
 }
 
 void UITask::fmtClock(char* out, size_t sz) const {

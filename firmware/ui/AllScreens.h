@@ -725,6 +725,23 @@ private:
   const char* _status = nullptr;   // e.g. "Connect WiFi first"
 };
 
+// ---------------------------------------------------------------- Time zone picker
+
+class TimeZoneScreen : public Screen {
+public:
+  TimeZoneScreen(UITask& u) : Screen(u) {}
+  void enter() override;
+  void draw() override;
+  bool key(uint8_t c) override;
+  bool nav(NavEvent e) override;
+  bool touch(const TouchEvent& e) override;
+  void tick1s() override;
+private:
+  int rows() const;
+  void choose();
+  int _sel = 0, _top = 0;
+};
+
 // ---------------------------------------------------------------- WiFi (join a network)
 
 class WifiScreen : public Screen {

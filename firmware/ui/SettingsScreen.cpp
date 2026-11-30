@@ -1,5 +1,6 @@
 #include "AllScreens.h"
 #include "../MyMesh.h"
+#include "TimeZones.h"
 #include <helpers/TxtDataHelpers.h>
 #include <string.h>
 
@@ -14,7 +15,7 @@ enum SetItem : int {
 
 static const char* LABELS[SI_COUNT] = {
   "Node name", "Frequency (MHz)", "Spreading factor", "Bandwidth (kHz)", "Coding rate", "Path mode", "TX power (dBm)", "Radio preset setup",
-  "Brightness", "Keyboard light", "Screen timeout (s)", "Time zone (UTC+)", "Always-on clock", "Sounds", "Volume", "Flip display", "Touch mapping", "Trackball speed", "Auto-advert (min)", "Advert on move (m)", "SOS beacon", "Power saver", "Large chat text",
+  "Brightness", "Keyboard light", "Screen timeout (s)", "Time zone", "Always-on clock", "Sounds", "Volume", "Flip display", "Touch mapping", "Trackball speed", "Auto-advert (min)", "Advert on move (m)", "SOS beacon", "Power saver", "Large chat text",
   "GPS module", "GPS info", "WiFi network (SSID)", "WiFi password", "WiFi connect", "Share location in advert", "Manual latitude", "Manual longitude", "Auto-add contacts",
   "Room auto-login tries",
   "Send advert (0-hop)", "Send advert (flood)", "Clear message history", "Delete all contacts", "Download maps (WiFi)", "Prepare SD (maps folder)", "Reload SD map packs", "Update firmware", "About"
@@ -170,7 +171,10 @@ void SettingsScreen::draw() {
       case SI_BRIGHT:  snprintf(v, sizeof(v), "%d%%", (ui.set.brightness * 10 + 127) / 255 * 10); break;
       case SI_KBLIGHT: if (ui.set.kb_light) snprintf(v, sizeof(v), "%d%%", ui.set.kb_light * 25); else strcpy(v, "off"); break;
       case SI_TIMEOUT: if (ui.set.timeout_s) snprintf(v, sizeof(v), "%d", ui.set.timeout_s); else strcpy(v, "never"); break;
-      case SI_TZ:      snprintf(v, sizeof(v), "%+d", ui.set.tz_offset); break;
+      case SI_TZ:
+        if (ui.set.tz_zone) snprintf(v, sizeof(v), "%s  >", Tz::name(ui.set.tz_zone - 1));
+        else snprintf(v, sizeof(v), "UTC%+d  >", ui.set.tz_offset);
+        break;
       case SI_SOSEN:   strcpy(v, ui.set.sos_disabled ? "off" : "on"); break;
       case SI_ADVMOVE: if (ui.set.adv_move_10m) snprintf(v, sizeof(v), "%dm", ui.set.adv_move_10m * 10); else strcpy(v, "off"); break;
       case SI_PWRSAVE: strcpy(v, (ui.set.ui_flags & UIF_PWRSAVE) ? "on" : "off"); break;
@@ -258,6 +262,7 @@ void SettingsScreen::draw() {
     c.print(dbg);
   }
   else if (item == SI_PATHMODE) c.print("L/R=change  must match your local mesh");
+  else if (item == SI_TZ) c.print(ui.set.tz_zone ? "enter=choose a zone" : "enter=choose a zone  L/R=offset");
   else if (_touch_hint) {
     if (item >= 0 && isTextItem(item)) c.print("tap again=edit  drag=scroll");
     else if (item >= 0 && isStepItem(item)) c.print("tap < or > to change  drag=scroll");
@@ -307,7 +312,9 @@ void SettingsScreen::adjust(int dir) {
       ui.set.timeout_s = TOS[ti];
       break;
     }
-    case SI_TZ:     ui.set.tz_offset = constrain(ui.set.tz_offset + dir, -12, 14); break;
+    case SI_TZ:     // L/R still steps a custom offset; named zones are picked with Enter
+      if (ui.set.tz_zone == 0) ui.set.tz_offset = constrain(ui.set.tz_offset + dir, -12, 14);
+      break;
     case SI_SOSEN:  ui.set.sos_disabled = !ui.set.sos_disabled; break;
     case SI_ADVMOVE: {
       static const uint8_t MVS[] = { 0, 3, 5, 10, 15, 25 };   // units of 10 m
@@ -444,6 +451,9 @@ void SettingsScreen::select() {
       break;
     case SI_GPSINFO:
       ui.go(SCR_GPS);
+      break;
+    case SI_TZ:
+      ui.go(SCR_TZ);
       break;
     case SI_DLMAP:
       ui.go(SCR_MAPDL);      // opens the region picker (fetches list over WiFi)
