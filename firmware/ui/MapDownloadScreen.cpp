@@ -134,7 +134,8 @@ bool MapDownloadScreen::key(uint8_t k) {
   if (_status) return false;
   if (k == 0x0D) { downloadSel(); return true; }
   if (k == 0x08 || k == 0x7F) {          // backspace / delete
-    if (_flen > 0) { _filter[--_flen] = 0; rebuildFilter(); }
+    if (_flen == 0) return false;        // nothing typed -> back, like other lists
+    _filter[--_flen] = 0; rebuildFilter();
     return true;
   }
   if (k >= 32 && k < 127 && _flen < (int)sizeof(_filter) - 1) {

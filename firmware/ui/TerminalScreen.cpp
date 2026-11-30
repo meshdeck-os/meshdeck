@@ -216,7 +216,7 @@ bool TerminalScreen::key(uint8_t k) {
     }
     return true;
   }
-  if (k == 0x08) {
+  if (k == 0x08 || k == 0x7F) {   // backspace OR delete (some keyboards send 0x7F)
     if (_llen > 0) { _llen--; return true; }
     return false;
   }
