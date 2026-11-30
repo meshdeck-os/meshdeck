@@ -109,7 +109,9 @@ private:
   uint32_t _last_nav_ms = 0;       // rate-limit timestamp
   bool _flip = false;
   bool _disp_on = true;
-  uint8_t _bl_level = 255;
+  uint8_t _bl_level = 255;         // brightness setting, 0..255
+  uint8_t _bl_step = 0;            // level the backlight chip is at now, 0 (off)..16
+  void blApply(uint8_t step);      // move the backlight chip to step 0..16
   uint8_t _kb_duty = 0;            // keyboard backlight duty chosen in Settings
   uint8_t _kb_resend = 0;          // boot re-sends left (the keyboard may reset its light after us)
   uint32_t _kb_resend_at = 0;

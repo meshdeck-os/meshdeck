@@ -142,7 +142,7 @@ void SettingsScreen::draw() {
       case SI_CR:      snprintf(v, sizeof(v), "%d", p->cr); break;
       case SI_PATHMODE: snprintf(v, sizeof(v), "%d", p->path_hash_mode + 1); break;
       case SI_POWER:   snprintf(v, sizeof(v), "%d", p->tx_power_dbm); break;
-      case SI_BRIGHT:  snprintf(v, sizeof(v), "%d%%", ui.set.brightness * 100 / 255); break;
+      case SI_BRIGHT:  snprintf(v, sizeof(v), "%d%%", (ui.set.brightness * 10 + 127) / 255 * 10); break;
       case SI_KBLIGHT: if (ui.set.kb_light) snprintf(v, sizeof(v), "%d%%", ui.set.kb_light * 25); else strcpy(v, "off"); break;
       case SI_TIMEOUT: if (ui.set.timeout_s) snprintf(v, sizeof(v), "%d", ui.set.timeout_s); else strcpy(v, "never"); break;
       case SI_TZ:      snprintf(v, sizeof(v), "%+d", ui.set.tz_offset); break;
@@ -241,8 +241,11 @@ void SettingsScreen::adjust(int dir) {
       break;
     }
     case SI_BRIGHT: {
-      int b = ui.set.brightness + dir * 25;
-      ui.set.brightness = constrain(b, 30, 255);
+      // Step in clean 10% steps (10% is the 30 minimum). The old +25 steps
+      // from 30 showed as 11%, 21%, 31%, 41%, 50%... because of rounding.
+      int tenth = (ui.set.brightness * 10 + 127) / 255 + dir;
+      tenth = constrain(tenth, 1, 10);
+      ui.set.brightness = tenth == 1 ? 30 : (tenth * 255 + 5) / 10;
       ui.hw.setBacklight(ui.set.brightness);
       break;
     }
