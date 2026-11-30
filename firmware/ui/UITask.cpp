@@ -19,6 +19,7 @@
 #include <math.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <mbedtls/platform.h>
 #include <WebServer.h>
 #include <time.h>
 #include <HTTPClient.h>
@@ -3035,12 +3036,29 @@ int UITask::wifiState() const {
   return WiFi.status() == WL_CONNECTED ? 2 : 1;
 }
 
-// Fetch a .mdm map pack over WiFi (from the flasher site) onto the SD card.
-// Say why a map request failed instead of a bare "HTTP error". A positive
-// code is the server's HTTP status; a negative one is HTTPClient's own error
-// (it never reached the server, or the connection broke). The details, with
-// free memory, also go to the Terminal: a TLS connection needs a large block
-// of internal RAM, so a low "largest" figure points at memory, not the network.
+// TLS needs roughly 40 KB for its buffers and handshake. The prebuilt mbedTLS
+// takes all of it from internal RAM (CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC), which
+// BLE + WiFi leave short: a T-Deck with the remote screen on had 44 KB of
+// internal heap free in total, and map downloads failed with "SSL - Memory
+// allocation failed" (shown before as "HTTP error"), while 8 MB of PSRAM sat
+// unused. While a map request runs, point mbedTLS at PSRAM (internal RAM as a
+// fallback), the same as ESP-IDF's CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC, then put
+// the default back. Declare it before the WiFiClientSecure so it outlives it.
+// heap_caps_free() frees from either heap, so blocks allocated on one side of
+// the switch can be freed on the other.
+static void* tlsCallocPsram(size_t n, size_t size) {
+  void* p = heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  return p ? p : heap_caps_calloc(n, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+static void* tlsCallocInternal(size_t n, size_t size) {   // = the prebuilt default
+  return heap_caps_calloc(n, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+static void tlsFree(void* p) { heap_caps_free(p); }
+struct TlsInPsram {
+  TlsInPsram()  { mbedtls_platform_set_calloc_free(tlsCallocPsram, tlsFree); }
+  ~TlsInPsram() { mbedtls_platform_set_calloc_free(tlsCallocInternal, tlsFree); }
+};
+
 // Can the map server's name be looked up? A failed lookup also shows up as
 // "can't connect" (-1), so check it first and say so.
 const char* UITask::mapHostCheck(const char* what) {
@@ -3051,6 +3069,9 @@ const char* UITask::mapHostCheck(const char* what) {
   return "Can't look up the map server (DNS)";
 }
 
+// Say why a map request failed instead of a bare "HTTP error": the server's
+// HTTP status, the TLS error, or HTTPClient's own error, with details (WiFi
+// signal, free memory) in the Terminal.
 // GET with a 15 s connect timeout (HTTPClient's default is 5 s, which the
 // T-Deck can miss: its WiFi shares the radio with Bluetooth) and one retry
 // if the connection itself failed. ms = how long the last attempt took.
@@ -3124,11 +3145,13 @@ const char* UITask::mapHttpFail(const char* what, int code, WiFiClientSecure* tl
   return msg;
 }
 
+// Fetch a .mdm map pack over WiFi (from the flasher site) onto the SD card.
 const char* UITask::downloadMapPack(const char* name) {
   if (wifiState() != 2) return "Connect WiFi first";
   char url[128];
   snprintf(url, sizeof(url), "https://meshdeck-os.github.io/meshdeck/maps/%s.mdm", name);
   if (const char* e = mapHostCheck("map download")) return e;
+  TlsInPsram tls_mem;
   WiFiClientSecure client; client.setInsecure();
   HTTPClient http;
   uint32_t ms = 0;
@@ -3177,6 +3200,7 @@ const char* UITask::downloadMapIndex(char* buf, size_t sz, int& outlen) {
   outlen = 0;
   if (wifiState() != 2) return "Connect WiFi first";
   if (const char* e = mapHostCheck("map list")) return e;
+  TlsInPsram tls_mem;
   WiFiClientSecure client; client.setInsecure();
   HTTPClient http;
   const char* url = "https://meshdeck-os.github.io/meshdeck/maps/index.txt";
