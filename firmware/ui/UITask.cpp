@@ -3040,9 +3040,30 @@ int UITask::wifiState() const {
 // (it never reached the server, or the connection broke). The details, with
 // free memory, also go to the Terminal: a TLS connection needs a large block
 // of internal RAM, so a low "largest" figure points at memory, not the network.
-const char* UITask::mapHttpFail(const char* what, int code) {
+// Can the map server's name be looked up? A failed lookup also shows up as
+// "can't connect" (-1), so check it first and say so.
+const char* UITask::mapHostCheck(const char* what) {
+  IPAddress ip;
+  if (WiFi.hostByName("meshdeck-os.github.io", ip) == 1) return nullptr;
+  termLog(C_TERM_ERR, "%s: DNS lookup of meshdeck-os.github.io failed (DNS %s)", what,
+          WiFi.dnsIP().toString().c_str());
+  return "Can't look up the map server (DNS)";
+}
+
+const char* UITask::mapHttpFail(const char* what, int code, WiFiClientSecure* tls) {
   static char msg[48];
   const char* why;
+  // A failed connect (-1) is usually the TLS handshake; mbedTLS says why
+  // (e.g. "SSL - Memory allocation failed"). Show that instead of a guess.
+  char terr[96] = "";
+  if (tls && code < 0 && tls->lastError(terr, sizeof(terr)) != 0 && terr[0]) {
+    const char* t = strncmp(terr, "SSL - ", 6) == 0 ? terr + 6 : terr;
+    snprintf(msg, sizeof(msg), "TLS: %s", t);
+    termLog(C_TERM_ERR, "%s: TLS error (%d): %s, heap %u, largest %u", what, code, terr,
+            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    return msg;
+  }
   switch (code) {
     case HTTPC_ERROR_CONNECTION_REFUSED:  why = "Can't connect to server"; break;
     case HTTPC_ERROR_SEND_HEADER_FAILED:
@@ -3068,11 +3089,12 @@ const char* UITask::downloadMapPack(const char* name) {
   if (wifiState() != 2) return "Connect WiFi first";
   char url[128];
   snprintf(url, sizeof(url), "https://meshdeck-os.github.io/meshdeck/maps/%s.mdm", name);
+  if (const char* e = mapHostCheck("map download")) return e;
   WiFiClientSecure client; client.setInsecure();
   HTTPClient http;
   if (!http.begin(client, url)) return "URL error";
   int code = http.GET();
-  if (code != 200) { http.end(); return mapHttpFail("map download", code); }
+  if (code != 200) { http.end(); return mapHttpFail("map download", code, &client); }
   if (!hw.sdBegin()) { http.end(); return "No SD card"; }
   SD.mkdir("/meshdeck-maps");
   char path[48]; snprintf(path, sizeof(path), "/meshdeck-maps/%s.mdm", name);
@@ -3115,12 +3137,13 @@ const char* UITask::downloadMapPack(const char* name) {
 const char* UITask::downloadMapIndex(char* buf, size_t sz, int& outlen) {
   outlen = 0;
   if (wifiState() != 2) return "Connect WiFi first";
+  if (const char* e = mapHostCheck("map list")) return e;
   WiFiClientSecure client; client.setInsecure();
   HTTPClient http;
   const char* url = "https://meshdeck-os.github.io/meshdeck/maps/index.txt";
   if (!http.begin(client, url)) return "URL error";
   int code = http.GET();
-  if (code != 200) { http.end(); return mapHttpFail("map list", code); }
+  if (code != 200) { http.end(); return mapHttpFail("map list", code, &client); }
   String body = http.getString();
   http.end();
   int n = body.length();
