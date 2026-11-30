@@ -15,6 +15,7 @@
 #include <esp_heap_caps.h>
 #include <esp_system.h>
 #include <stdarg.h>
+#include <errno.h>
 #include <math.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -3050,9 +3051,47 @@ const char* UITask::mapHostCheck(const char* what) {
   return "Can't look up the map server (DNS)";
 }
 
-const char* UITask::mapHttpFail(const char* what, int code, WiFiClientSecure* tls) {
+// GET with a 15 s connect timeout (HTTPClient's default is 5 s, which the
+// T-Deck can miss: its WiFi shares the radio with Bluetooth) and one retry
+// if the connection itself failed. ms = how long the last attempt took.
+int UITask::mapGet(HTTPClient& http, WiFiClientSecure& client, const char* url, uint32_t& ms) {
+  int code = -1;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    if (attempt) { http.end(); termLog(C_TERM_SYS, "map: connection failed, trying again"); delay(500); }
+    if (!http.begin(client, url)) return HTTPC_ERROR_CONNECTION_REFUSED;
+    http.setConnectTimeout(15000);
+    http.setTimeout(15000);
+    uint32_t t0 = millis();
+    code = http.GET();
+    ms = millis() - t0;
+    if (code > 0) break;                       // got an answer (even an HTTP error): don't retry
+  }
+  return code;
+}
+
+// Say why a map request failed instead of a bare "HTTP error": the server's
+// HTTP status, the TLS error, or HTTPClient's own error, with details (WiFi
+// signal, free memory) in the Terminal.
+const char* UITask::mapHttpFail(const char* what, int code, WiFiClientSecure* tls, uint32_t ms) {
   static char msg[48];
   const char* why;
+  // mbedTLS "generic error" (-1) means the TCP connection to the server never
+  // opened, before any TLS: say whether it timed out or was refused, with the
+  // WiFi signal, which is what to check next.
+  if (tls && code < 0) {
+    char g[64] = "";
+    int e = tls->lastError(g, sizeof(g));
+    if (e == -1) {
+      int rssi = WiFi.RSSI();
+      if (ms >= 14000) snprintf(msg, sizeof(msg), "No answer from server (WiFi %d dBm)", rssi);
+      else snprintf(msg, sizeof(msg), "Server connection failed (WiFi %d dBm)", rssi);
+      termLog(C_TERM_ERR, "%s: TCP connect failed after %lu ms, errno %d, WiFi %d dBm, heap %u, largest %u",
+              what, (unsigned long)ms, errno, rssi,
+              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+      return msg;
+    }
+  }
   // A failed connect (-1) is usually the TLS handshake; mbedTLS says why
   // (e.g. "SSL - Memory allocation failed"). Show that instead of a guess.
   char terr[96] = "";
@@ -3092,9 +3131,9 @@ const char* UITask::downloadMapPack(const char* name) {
   if (const char* e = mapHostCheck("map download")) return e;
   WiFiClientSecure client; client.setInsecure();
   HTTPClient http;
-  if (!http.begin(client, url)) return "URL error";
-  int code = http.GET();
-  if (code != 200) { http.end(); return mapHttpFail("map download", code, &client); }
+  uint32_t ms = 0;
+  int code = mapGet(http, client, url, ms);
+  if (code != 200) { http.end(); return mapHttpFail("map download", code, &client, ms); }
   if (!hw.sdBegin()) { http.end(); return "No SD card"; }
   SD.mkdir("/meshdeck-maps");
   char path[48]; snprintf(path, sizeof(path), "/meshdeck-maps/%s.mdm", name);
@@ -3141,9 +3180,9 @@ const char* UITask::downloadMapIndex(char* buf, size_t sz, int& outlen) {
   WiFiClientSecure client; client.setInsecure();
   HTTPClient http;
   const char* url = "https://meshdeck-os.github.io/meshdeck/maps/index.txt";
-  if (!http.begin(client, url)) return "URL error";
-  int code = http.GET();
-  if (code != 200) { http.end(); return mapHttpFail("map list", code, &client); }
+  uint32_t ms = 0;
+  int code = mapGet(http, client, url, ms);
+  if (code != 200) { http.end(); return mapHttpFail("map list", code, &client, ms); }
   String body = http.getString();
   http.end();
   int n = body.length();

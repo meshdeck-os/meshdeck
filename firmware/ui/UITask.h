@@ -18,6 +18,7 @@ class MyMesh;
 class UITask;
 class WebServer;   // ESP32 web server (remote screen), included only in WebScreen.cpp
 class WiFiClientSecure;
+class HTTPClient;
 
 enum ScreenId : uint8_t {
   SCR_HOME = 0, SCR_CHAT, SCR_CONTACTS, SCR_MAP, SCR_NEWMAPS, SCR_LASTHEARD, SCR_REPEATERS,
@@ -274,7 +275,8 @@ public:
   void  noteMapScreen(ScreenId id) { _last_map = id; }
   const char* downloadMapPack(const char* name);   // fetch a .mdm over WiFi to SD; nullptr = ok
   const char* mapHostCheck(const char* what);   // nullptr if the map server's name resolves
-  const char* mapHttpFail(const char* what, int code, WiFiClientSecure* tls = nullptr);   // readable reason + Terminal log
+  const char* mapHttpFail(const char* what, int code, WiFiClientSecure* tls = nullptr, uint32_t ms = 0);   // readable reason + Terminal log
+  int mapGet(HTTPClient& http, WiFiClientSecure& client, const char* url, uint32_t& ms);   // GET, 15 s to connect, one retry
   const char* downloadMapIndex(char* buf, size_t sz, int& outlen);  // fetch maps/index.txt over WiFi
   const char* prepareSD();                          // create /meshdeck-maps on the SD card
 
