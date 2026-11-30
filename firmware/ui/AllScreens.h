@@ -266,8 +266,11 @@ public:
   // Remote traffic: only shown if console is open for this peer (prefix match).
   void onPeerLine(const uint8_t* prefix6, const char* from, const char* text);
   void onLoginFinished(const char* name, bool ok);
+  // Repeater scan reply; true if it belongs to our scan (redraw)
+  bool onScanReply(const uint8_t* pub_key, int8_t snr_in4, int8_t snr_out4, uint32_t tag);
+  void tick1s() override;
 private:
-  enum Mode : uint8_t { MODE_LIST = 0, MODE_LOGIN, MODE_CONSOLE };
+  enum Mode : uint8_t { MODE_LIST = 0, MODE_LOGIN, MODE_CONSOLE, MODE_SCAN };
   void rebuild();
   void sendLine();
   void openLogin();
@@ -297,6 +300,19 @@ private:
   int _cn = 0;
   uint8_t _console_prefix[6] = {0};  // which peer the console buffer belongs to
   bool _console_bound = false;
+
+  // Repeater scan (s): who answered, and the signal both ways
+  enum HitKind : uint8_t { HIT_CONTACT = 0, HIT_HEARD, HIT_NEW };
+  struct ScanHit { uint8_t prefix[6]; char name[24]; int8_t snr_in4, snr_out4; uint8_t kind; };
+  void startScan();
+  void drawScan();
+  bool scanKey(uint8_t k);
+  void openHit();
+  void nameHit(ScanHit& h);
+  ScanHit _hits[16];
+  int _nh = 0, _hsel = 0, _htop = 0;
+  uint32_t _scan_tag = 0;
+  uint32_t _scan_ms = 0;              // millis() of the last scan, 0 = none yet
 };
 
 // ---------------------------------------------------------------- Trace

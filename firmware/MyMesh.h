@@ -136,6 +136,10 @@ public:
   bool hasPendingLogin() const { return pending_login != 0; }
   // Public wrappers (BaseChatMesh marks these protected)
   bool isLoggedInto(const uint8_t* pub_key) { return hasConnectionTo(pub_key); }
+  // Repeater scan: one zero-hop discover request; every repeater in direct
+  // range answers with its key and how well it heard us. Returns the tag the
+  // replies carry, or 0 if no packet could be made.
+  uint32_t sendRepeaterScan();
   void endServerSession(const uint8_t* pub_key) { stopConnection(pub_key); }
   // Complete a pending login (OK/FAIL). Safe no-op if not pending for this peer.
   void completePendingLogin(const ContactInfo& contact, bool ok);

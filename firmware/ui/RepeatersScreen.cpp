@@ -186,6 +186,7 @@ void RepeatersScreen::draw() {
   GFXcanvas16& c = ui.cv();
   c.fillScreen(C_BG);
   c.setTextSize(1);
+  if (_mode == MODE_SCAN) { drawScan(); return; }
 
   // -- Login dialog ------------------------------------------
   if (_mode == MODE_LOGIN) {
@@ -358,6 +359,9 @@ void RepeatersScreen::draw() {
     c.print("No repeaters or rooms heard yet");
     c.setCursor(50, 126);
     c.print("Wait for adverts nearby");
+    c.setCursor(22, 150);
+    c.setTextColor(C_ACCENT);
+    c.print("or press S to scan for repeaters");
     return;
   }
   if (_sel < _top) _top = _sel;
@@ -456,7 +460,7 @@ void RepeatersScreen::draw() {
   c.setCursor(4, SCREEN_H - 24);
   c.print("IN=session  AUTO=rooms only  R=resync");
   c.setCursor(4, SCREEN_H - 12);
-  c.print("ENTER open  L login  A auto  C console");
+  c.print("ENTER open  L login  A auto  C console  S scan");
 }
 
 void RepeatersScreen::resyncSelected(bool full_history) {
@@ -596,7 +600,10 @@ bool RepeatersScreen::key(uint8_t k) {
     return false;
   }
 
+  if (_mode == MODE_SCAN) return scanKey(k);
+
   // -- List --
+  if (k == 's' || k == 'S') { startScan(); return true; }
   if (!_n) return false;
   if (k == 0x0D || k == ' ') {
     ContactInfo* ct = selContact();
@@ -671,10 +678,217 @@ bool RepeatersScreen::nav(NavEvent e) {
     }
     return false;
   }
+  if (_mode == MODE_SCAN) {
+    switch (e) {
+      case NAV_UP:     if (_hsel > 0) _hsel--; return true;
+      case NAV_DOWN:   if (_hsel < _nh - 1) _hsel++; return true;
+      case NAV_SELECT: openHit(); return true;
+      case NAV_BACK:   _mode = MODE_LIST; return true;
+      default: return false;
+    }
+  }
   switch (e) {
     case NAV_UP:   if (_sel > 0) _sel--; return true;
     case NAV_DOWN: if (_sel < _n - 1) _sel++; return true;
     case NAV_SELECT: return key(0x0D);
     default: return false;
   }
+}
+
+// ---------------------------------------------------------------- repeater scan
+//
+// S sends one zero-hop discover request. Every repeater in direct range answers
+// with its key and the SNR it heard us at; we add the SNR we heard its answer
+// at. Repeaters answer at most 4 requests per 2 minutes (from anyone), so scans
+// are spaced 30 s apart here.
+
+#define SCAN_GAP_MS    30000UL   // min time between scans
+#define SCAN_LISTEN_MS 15000UL   // show "listening" this long (answers are delayed at random)
+#define SC_TOP   (STATUS_H + 32)
+#define SC_ROW_H 28
+#define SC_VIS   ((SCREEN_H - SC_TOP - 28) / SC_ROW_H)
+
+static int8_t minSnr(const int8_t a, const int8_t b) { return a < b ? a : b; }
+
+// Colour and bars by quality: green >= 5 dB, yellow 0..5, orange down to -7, red below
+static uint16_t snrColor(int8_t snr4) {
+  if (snr4 >= 20) return C_GREEN;
+  if (snr4 >= 0) return C_YELLOW;
+  if (snr4 >= -28) return C_ORANGE;
+  return C_RED;
+}
+static int snrBars(int8_t snr4) {
+  if (snr4 >= 20) return 4;
+  if (snr4 >= 0) return 3;
+  if (snr4 >= -28) return 2;
+  return 1;
+}
+
+static void drawSnr(GFXcanvas16& c, int x, int y, int8_t snr4) {
+  uint16_t col = snrColor(snr4);
+  int bars = snrBars(snr4);
+  for (int b = 0; b < 4; b++) {
+    int h = 3 + b * 2;
+    c.fillRect(x + b * 4, y + 9 - h, 3, h, b < bars ? col : C_FG_FAINT);
+  }
+  char v[10];
+  int t = snr4 * 10 / 4;                        // tenths of a dB
+  snprintf(v, sizeof(v), "%c%d.%d", t < 0 ? '-' : '+', abs(t) / 10, abs(t) % 10);
+  c.setTextColor(col);
+  c.setCursor(x + 20, y + 2);
+  c.print(v);
+}
+
+void RepeatersScreen::nameHit(ScanHit& h) {
+  ContactInfo* ct = ui.mesh->lookupContactByPubKey(h.prefix, 6);
+  if (ct) {
+    StrHelper::strncpy(h.name, ct->name, sizeof(h.name));
+    sanitizeAscii(h.name);
+    h.kind = HIT_CONTACT;
+    return;
+  }
+  for (int i = 0; i < ui.heardCount(); i++) {
+    const HeardEntry* e = ui.heardAt(i);
+    if (e && memcmp(e->prefix, h.prefix, 6) == 0) {
+      StrHelper::strncpy(h.name, e->name, sizeof(h.name));
+      sanitizeAscii(h.name);
+      h.kind = HIT_HEARD;
+      return;
+    }
+  }
+  // never seen: show the key prefix until an advert names it
+  snprintf(h.name, sizeof(h.name), "%02x%02x%02x%02x", h.prefix[0], h.prefix[1], h.prefix[2], h.prefix[3]);
+  h.kind = HIT_NEW;
+}
+
+void RepeatersScreen::startScan() {
+  uint32_t now = millis();
+  if (_scan_ms && now - _scan_ms < SCAN_GAP_MS) {
+    _mode = MODE_SCAN;                          // show the last results
+    char msg[40];
+    snprintf(msg, sizeof(msg), "Next scan allowed in %lus",
+             (unsigned long)((SCAN_GAP_MS - (now - _scan_ms) + 999) / 1000));
+    ui.toast(msg, C_YELLOW);
+    return;
+  }
+  uint32_t tag = ui.mesh ? ui.mesh->sendRepeaterScan() : 0;
+  if (!tag) { ui.toast("Scan not sent (radio busy)", C_RED); return; }
+  _scan_tag = tag;
+  _scan_ms = now ? now : 1;
+  _nh = 0; _hsel = 0; _htop = 0;
+  _mode = MODE_SCAN;
+}
+
+bool RepeatersScreen::onScanReply(const uint8_t* pub_key, int8_t snr_in4, int8_t snr_out4, uint32_t tag) {
+  if (_scan_tag == 0 || tag != _scan_tag) return false;
+  int at = -1;
+  for (int i = 0; i < _nh; i++) if (memcmp(_hits[i].prefix, pub_key, 6) == 0) { at = i; break; }
+  ScanHit h;
+  if (at >= 0) {                                // same repeater again: keep the newest numbers
+    h = _hits[at];
+    for (int i = at; i < _nh - 1; i++) _hits[i] = _hits[i + 1];
+    _nh--;
+  } else {
+    if (_nh >= (int)(sizeof(_hits) / sizeof(_hits[0]))) return false;
+    memcpy(h.prefix, pub_key, 6);
+    nameHit(h);
+  }
+  h.snr_in4 = snr_in4;
+  h.snr_out4 = snr_out4;
+  // keep the list best-first, by the weaker of the two directions
+  int pos = _nh;
+  while (pos > 0 && minSnr(_hits[pos - 1].snr_in4, _hits[pos - 1].snr_out4) < minSnr(h.snr_in4, h.snr_out4)) {
+    _hits[pos] = _hits[pos - 1];
+    pos--;
+  }
+  _hits[pos] = h;
+  _nh++;
+  return true;
+}
+
+void RepeatersScreen::tick1s() {
+  if (_mode != MODE_SCAN) return;
+  // a New one may have advertised since; pick up its name
+  for (int i = 0; i < _nh; i++) if (_hits[i].kind != HIT_CONTACT) nameHit(_hits[i]);
+  ui.requestDraw();                             // listening / cooldown countdown
+}
+
+void RepeatersScreen::openHit() {
+  if (_hsel >= _nh) return;
+  const ScanHit& h = _hits[_hsel];
+  if (h.kind != HIT_CONTACT) {
+    ui.toast(h.kind == HIT_HEARD ? "Heard, but not in Contacts" : "Not in Contacts yet", C_YELLOW);
+    return;
+  }
+  rebuild();
+  for (int i = 0; i < _n; i++) {
+    if (memcmp(_prefixes[i], h.prefix, 6) == 0) {
+      _sel = i;
+      _mode = MODE_LIST;
+      key(0x0D);                                // same as Enter on the list: login / console
+      return;
+    }
+  }
+}
+
+bool RepeatersScreen::scanKey(uint8_t k) {
+  if (k == 's' || k == 'S') { startScan(); return true; }
+  if (k == 0x0D || k == ' ') { openHit(); return true; }
+  if (k == 0x08 || k == 0x7F || k == 0x1B || k == '`') { _mode = MODE_LIST; return true; }
+  return false;
+}
+
+void RepeatersScreen::drawScan() {
+  GFXcanvas16& c = ui.cv();
+  ui.drawStatusBar("Repeater scan");
+  uint32_t age = millis() - _scan_ms;
+
+  c.setCursor(6, STATUS_H + 4);
+  if (age < SCAN_LISTEN_MS) {
+    c.setTextColor(C_CYAN);
+    c.printf("Scanning... %d answered, listening %lus", _nh,
+             (unsigned long)((SCAN_LISTEN_MS - age + 999) / 1000));
+  } else {
+    c.setTextColor(C_FG_DIM);
+    if (_nh) c.printf("Zero-hop scan - %d answered", _nh);
+    else c.print("No repeaters answered");
+  }
+  c.setTextColor(C_FG_FAINT);
+  c.setCursor(6, STATUS_H + 18);
+  c.print("REPEATER");
+  c.setCursor(178, STATUS_H + 18);
+  c.print("HEARS YOU");
+  c.setCursor(254, STATUS_H + 18);
+  c.print("YOU HEAR");
+
+  if (_hsel >= _nh) _hsel = _nh ? _nh - 1 : 0;
+  if (_hsel < _htop) _htop = _hsel;
+  if (_hsel >= _htop + SC_VIS) _htop = _hsel - SC_VIS + 1;
+  for (int i = _htop; i < _nh && i < _htop + SC_VIS; i++) {
+    const ScanHit& h = _hits[i];
+    int y = SC_TOP + (i - _htop) * SC_ROW_H;
+    bool sel = i == _hsel;
+    if (sel) c.fillRoundRect(2, y, SCREEN_W - 4, SC_ROW_H - 2, 5, C_BG_RAISED);
+    char name[27];
+    ellipsize(name, sizeof(name), h.name);
+    c.setTextColor(sel ? C_FG : C_FG_DIM);
+    c.setCursor(8, y + 3);
+    c.print(name);
+    static const char* const KIND[] = { "Contact", "Heard", "New" };
+    static const uint16_t KCOL[] = { C_GREEN, C_CYAN, C_YELLOW };
+    c.setTextColor(KCOL[h.kind]);
+    c.setCursor(8, y + 15);
+    c.print(KIND[h.kind]);
+    drawSnr(c, 178, y + 3, h.snr_in4);
+    drawSnr(c, 254, y + 3, h.snr_out4);
+  }
+
+  c.setTextColor(C_FG_FAINT);
+  c.setCursor(4, SCREEN_H - 24);
+  if (age < SCAN_GAP_MS)
+    c.printf("Direct range only. Next scan in %lus", (unsigned long)((SCAN_GAP_MS - age + 999) / 1000));
+  else
+    c.print("Only repeaters in direct range answer.");
+  c.setCursor(4, SCREEN_H - 12);
+  c.print("ENTER open  S scan  BACK list   SNR in dB");
 }
