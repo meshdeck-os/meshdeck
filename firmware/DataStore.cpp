@@ -42,6 +42,44 @@ static File openWrite(FILESYSTEM* fs, const char* filename) {
 #endif
 }
 
+// Safer saves. openWrite() empties (or removes) the old file before the new
+// data is written, so a reset, power loss or full filesystem mid-save used to
+// leave prefs, contacts or channels missing or cut short. Saves now go to
+// "<name>.tmp" and only replace the real file once every write has worked.
+static void tmpNameFor(char* out, size_t n, const char* filename) {
+  snprintf(out, n, "%s.tmp", filename);
+}
+
+static File openWriteTmp(FILESYSTEM* fs, const char* filename) {
+  char tmp[32];
+  tmpNameFor(tmp, sizeof(tmp), filename);
+  return openWrite(fs, tmp);
+}
+
+// Swap a finished .tmp file in, or throw it away if the save failed.
+static bool commitTmp(FILESYSTEM* fs, const char* filename, bool ok) {
+  char tmp[32];
+  tmpNameFor(tmp, sizeof(tmp), filename);
+  if (!ok) {
+    fs->remove(tmp);       // keep the old file
+    return false;
+  }
+  fs->remove(filename);    // SPIFFS rename won't replace an existing file
+  return fs->rename(tmp, filename);
+}
+
+// Before loading: finish or discard a save that was cut short.
+static void recoverTmp(FILESYSTEM* fs, const char* filename) {
+  char tmp[32];
+  tmpNameFor(tmp, sizeof(tmp), filename);
+  if (!fs->exists(tmp)) return;
+  if (fs->exists(filename)) {
+    fs->remove(tmp);              // cut short while writing: the old file is intact
+  } else {
+    fs->rename(tmp, filename);    // cut short between remove and rename: tmp is complete
+  }
+}
+
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   static uint32_t _ContactsChannelsTotalBlocks = 0;
 #endif
@@ -190,6 +228,7 @@ bool DataStore::saveMainIdentity(const mesh::LocalIdentity &identity) {
 }
 
 void DataStore::loadPrefs(NodePrefs& prefs, double& node_lat, double& node_lon) {
+  recoverTmp(_fs, "/new_prefs");
   if (_fs->exists("/new_prefs")) {
     loadPrefsInt("/new_prefs", prefs, node_lat, node_lon); // new filename
   } else if (_fs->exists("/node_prefs")) {
@@ -239,7 +278,7 @@ void DataStore::loadPrefsInt(const char *filename, NodePrefs& _prefs, double& no
 }
 
 void DataStore::savePrefs(const NodePrefs& _prefs, double node_lat, double node_lon) {
-  File file = openWrite(_fs, "/new_prefs");
+  File file = openWriteTmp(_fs, "/new_prefs");
   if (file) {
     uint8_t pad[8];
     memset(pad, 0, sizeof(pad));
@@ -272,14 +311,18 @@ void DataStore::savePrefs(const NodePrefs& _prefs, double node_lat, double node_
     file.write((uint8_t *)&_prefs.autoadd_max_hops, sizeof(_prefs.autoadd_max_hops));       // 88
     file.write((uint8_t *)&_prefs.rx_boosted_gain, sizeof(_prefs.rx_boosted_gain));         // 89
     file.write((uint8_t *)_prefs.default_scope_name, sizeof(_prefs.default_scope_name));    // 90
-    file.write((uint8_t *)_prefs.default_scope_key, sizeof(_prefs.default_scope_key));     // 121
+    size_t last = file.write((uint8_t *)_prefs.default_scope_key, sizeof(_prefs.default_scope_key)); // 121
 
+    // a full filesystem fails every write from then on, so the last one tells us
+    const bool ok = (last == sizeof(_prefs.default_scope_key));
     file.close();
+    commitTmp(_fs, "/new_prefs", ok);
   }
 }
 
 void DataStore::loadContacts(DataStoreHost* host) {
-File file = openRead(_getContactsChannelsFS(), "/contacts3");
+    recoverTmp(_getContactsChannelsFS(), "/contacts3");
+    File file = openRead(_getContactsChannelsFS(), "/contacts3");
     if (file) {
       bool full = false;
       while (!full) {
@@ -310,8 +353,9 @@ File file = openRead(_getContactsChannelsFS(), "/contacts3");
 }
 
 void DataStore::saveContacts(DataStoreHost* host, bool (*filter)(const ContactInfo& c)) {
-  File file = openWrite(_getContactsChannelsFS(), "/contacts3");
+  File file = openWriteTmp(_getContactsChannelsFS(), "/contacts3");
   if (file) {
+    bool ok = true;
     uint32_t idx = 0;
     ContactInfo c;
     uint8_t unused = 0;
@@ -334,15 +378,17 @@ void DataStore::saveContacts(DataStoreHost* host, bool (*filter)(const ContactIn
       success = success && (file.write((uint8_t *)&c.gps_lat, 4) == 4);
       success = success && (file.write((uint8_t *)&c.gps_lon, 4) == 4);
 
-      if (!success) break; // write failed
+      if (!success) { ok = false; break; } // write failed: keep the old file
 
       idx++;  // advance to next contact
     }
     file.close();
+    commitTmp(_getContactsChannelsFS(), "/contacts3", ok);
   }
 }
 
 void DataStore::loadChannels(DataStoreHost* host) {
+    recoverTmp(_getContactsChannelsFS(), "/channels2");
     File file = openRead(_getContactsChannelsFS(), "/channels2");
     if (file) {
       bool full = false;
@@ -368,8 +414,9 @@ void DataStore::loadChannels(DataStoreHost* host) {
 }
 
 void DataStore::saveChannels(DataStoreHost* host) {
-  File file = openWrite(_getContactsChannelsFS(), "/channels2");
+  File file = openWriteTmp(_getContactsChannelsFS(), "/channels2");
   if (file) {
+    bool ok = true;
     uint8_t channel_idx = 0;
     ChannelDetails ch;
     uint8_t unused[4];
@@ -380,10 +427,11 @@ void DataStore::saveChannels(DataStoreHost* host) {
       success = success && (file.write((uint8_t *)ch.name, 32) == 32);
       success = success && (file.write((uint8_t *)ch.channel.secret, 32) == 32);
 
-      if (!success) break; // write failed
+      if (!success) { ok = false; break; } // write failed: keep the old file
       channel_idx++;
     }
     file.close();
+    commitTmp(_getContactsChannelsFS(), "/channels2", ok);
   }
 }
 
