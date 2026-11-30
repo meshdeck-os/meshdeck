@@ -3,6 +3,7 @@
 #include "../MyMesh.h"
 #include "AllScreens.h"
 #include "TimeZones.h"
+#include "BatteryLog.h"
 #include <helpers/TxtDataHelpers.h>
 #include <helpers/AdvertDataHelpers.h>
 #include <helpers/ChannelDetails.h>
@@ -361,6 +362,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   _screens[SCR_UPDATE]    = new UpdateScreen(*this);
   _screens[SCR_TRAILS]    = new TrailsScreen(*this);
   _screens[SCR_TZ]        = new TimeZoneScreen(*this);
+  _screens[SCR_BATTERY]   = new BatteryScreen(*this);
 
 
   termLog(C_TERM_SYS, "MeshDeck v%s on MeshCore %s", MESHDECK_VERSION, FIRMWARE_VERSION);
@@ -1849,6 +1851,21 @@ void UITask::drawStatusBar(const char* title) {
     c.fillRect(x + 2, 7, (14 * pct) / 100, 5, bc);
   }
 
+  // estimated time left on battery, once there's an hour of history
+  if (!batteryCharging()) {
+    int h10 = BattLog::hoursLeftX10();
+    if (h10 >= 0) {
+      char e[6];
+      if (h10 >= 999) strcpy(e, "99h+");
+      else if (h10 >= 100) snprintf(e, sizeof(e), "%dh", (h10 + 5) / 10);
+      else snprintf(e, sizeof(e), "%d.%dh", h10 / 10, h10 % 10);
+      x -= (int)strlen(e) * 6 + 3;
+      c.setTextColor(C_FG_DIM);
+      c.setCursor(x, 5);
+      c.print(e);
+    }
+  }
+
   // mesh signal bars
   int bars = meshBars();
   x -= 26;
@@ -1927,6 +1944,7 @@ void UITask::drawSymBadge(int x, int y) {
 
 void UITask::loop() {
   Battery::update();                       // ~1 sample/s, also feeds MyMesh reports
+  BattLog::tick(hw.isDisplayOn());         // history + time-left estimate
   if (!_booted) return;
 
   // repaint when the battery indicator changes (plug/unplug, level step)

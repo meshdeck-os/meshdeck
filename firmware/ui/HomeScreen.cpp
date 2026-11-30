@@ -2,6 +2,7 @@
 #include "../MyMesh.h"
 #include <RTClib.h>
 #include <SPIFFS.h>
+#include "BatteryLog.h"
 
 #define MENU_FILE  "/meshdeck_menu.bin"
 #define MENU_MAGIC 0x314D444DUL   // "MDM1" - customizable home menu (#10)
@@ -292,6 +293,17 @@ void HomeScreen::draw() {
       c.setTextColor(pct > 20 ? C_FG_DIM : C_RED);
       c.setCursor(SCREEN_W - 8 - strlen(b) * 6, 8);
       c.print(b);
+      // estimated time left, once there's an hour of history (Settings > Battery)
+      int h10 = BattLog::hoursLeftX10();
+      if (h10 >= 0) {
+        char e[16];   // own buffer: b still sizes the SAVER tag below
+        if (h10 >= 999) strcpy(e, "99h+ left");
+        else if (h10 >= 100) snprintf(e, sizeof(e), "~%dh left", (h10 + 5) / 10);
+        else snprintf(e, sizeof(e), "~%d.%dh left", h10 / 10, h10 % 10);
+        c.setTextColor(C_FG_FAINT);
+        c.setCursor(SCREEN_W - 8 - strlen(e) * 6, 20);
+        c.print(e);
+      }
     }
     if (ui.set.ui_flags & UIF_PWRSAVE) {   // Power saver on (#14)
       const char* sv = "SAVER";
@@ -301,7 +313,7 @@ void HomeScreen::draw() {
       c.print(sv);
     }
     // Home has no status bar, so show the 123-layer chip under the battery
-    ui.drawSymBadge(SCREEN_W - 8 - 21, 20);
+    ui.drawSymBadge(SCREEN_W - 8 - 21, 30);   // below the time-left line
     int bars = ui.meshBars();
     for (int i = 0; i < 4; i++) {
       int bh = 3 + i * 3;

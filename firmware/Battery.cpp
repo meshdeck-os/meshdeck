@@ -62,7 +62,7 @@ float medPush(float v) {
 const uint16_t OCV[] = { 4190, 4050, 3990, 3890, 3800, 3720, 3630, 3530, 3420, 3300, 3100 };
 const int OCV_N = sizeof(OCV) / sizeof(OCV[0]);
 
-int pctFromMv(float mv) {
+float pctFromMvF(float mv) {
   if (mv <= 0) return -1;
   if (mv >= OCV[0]) return 100;
   if (mv <= OCV[OCV_N - 1]) return 0;
@@ -70,10 +70,15 @@ int pctFromMv(float mv) {
     if (mv >= OCV[i]) {
       float hi = OCV[i - 1], lo = OCV[i];
       float pct_hi = 100.0f - (i - 1) * 10.0f;
-      return (int)(pct_hi - 10.0f * (hi - mv) / (hi - lo) + 0.5f);
+      return pct_hi - 10.0f * (hi - mv) / (hi - lo);
     }
   }
   return 0;
+}
+
+int pctFromMv(float mv) {
+  float p = pctFromMvF(mv);
+  return p < 0 ? -1 : (int)(p + 0.5f);
 }
 
 uint16_t readOnce() {
@@ -157,6 +162,12 @@ int percent() {
 bool charging() {
   if (!g_init) sample();
   return g_charging;
+}
+
+float percentF() {
+  if (!g_init) sample();
+  if (g_charging) return -1;
+  return pctFromMvF(g_ema);
 }
 
 } // namespace Battery

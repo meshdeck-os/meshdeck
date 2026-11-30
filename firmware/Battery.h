@@ -41,4 +41,9 @@ namespace Battery {
 
   // True while external (USB) power is detected.
   bool charging();
+
+  // State of charge 0..100 with decimals, from the same smoothed voltage as
+  // percent() but without its 1-point hysteresis. -1 if unknown or charging.
+  // For working out the drain rate, where whole-percent steps are too coarse.
+  float percentF();
 }
