@@ -3035,6 +3035,35 @@ int UITask::wifiState() const {
 }
 
 // Fetch a .mdm map pack over WiFi (from the flasher site) onto the SD card.
+// Say why a map request failed instead of a bare "HTTP error". A positive
+// code is the server's HTTP status; a negative one is HTTPClient's own error
+// (it never reached the server, or the connection broke). The details, with
+// free memory, also go to the Terminal: a TLS connection needs a large block
+// of internal RAM, so a low "largest" figure points at memory, not the network.
+const char* UITask::mapHttpFail(const char* what, int code) {
+  static char msg[48];
+  const char* why;
+  switch (code) {
+    case HTTPC_ERROR_CONNECTION_REFUSED:  why = "Can't connect to server"; break;
+    case HTTPC_ERROR_SEND_HEADER_FAILED:
+    case HTTPC_ERROR_SEND_PAYLOAD_FAILED: why = "Connection dropped"; break;
+    case HTTPC_ERROR_NOT_CONNECTED:
+    case HTTPC_ERROR_CONNECTION_LOST:     why = "Connection lost"; break;
+    case HTTPC_ERROR_NO_STREAM:
+    case HTTPC_ERROR_NO_HTTP_SERVER:      why = "No reply from server"; break;
+    case HTTPC_ERROR_TOO_LESS_RAM:        why = "Not enough memory"; break;
+    case HTTPC_ERROR_READ_TIMEOUT:        why = "Server timed out"; break;
+    case 404:                             why = "Not found on server"; break;
+    default:                              why = code > 0 ? "Server error" : "Network error"; break;
+  }
+  if (code > 0) snprintf(msg, sizeof(msg), "%s (HTTP %d)", why, code);
+  else snprintf(msg, sizeof(msg), "%s (%d)", why, code);
+  termLog(C_TERM_ERR, "%s: %s, heap %u, largest %u", what, msg,
+          (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+          (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+  return msg;
+}
+
 const char* UITask::downloadMapPack(const char* name) {
   if (wifiState() != 2) return "Connect WiFi first";
   char url[128];
@@ -3043,7 +3072,7 @@ const char* UITask::downloadMapPack(const char* name) {
   HTTPClient http;
   if (!http.begin(client, url)) return "URL error";
   int code = http.GET();
-  if (code != 200) { http.end(); return "HTTP error"; }
+  if (code != 200) { http.end(); return mapHttpFail("map download", code); }
   if (!hw.sdBegin()) { http.end(); return "No SD card"; }
   SD.mkdir("/meshdeck-maps");
   char path[48]; snprintf(path, sizeof(path), "/meshdeck-maps/%s.mdm", name);
@@ -3052,17 +3081,31 @@ const char* UITask::downloadMapPack(const char* name) {
   if (!f) { http.end(); hw.sdEnd(); return "SD write failed"; }
   WiFiClient* stream = http.getStreamPtr();
   uint8_t buf[512];
-  int total = 0, len = http.getSize();
-  uint32_t t0 = millis();
-  while (http.connected() && (len > 0 || len == -1) && millis() - t0 < 30000) {
+  int total = 0, size = http.getSize(), len = size;
+  bool wfail = false;
+  uint32_t last_rx = millis();
+  // stop if no data arrives for 15 s (not after a fixed total time, which
+  // would cut a big map short on a slow link)
+  while (http.connected() && (len > 0 || len == -1) && millis() - last_rx < 15000) {
     size_t avail = stream->available();
     if (avail) {
       int r = stream->readBytes(buf, avail > sizeof(buf) ? sizeof(buf) : avail);
-      f.write(buf, r); total += r;
+      if (r > 0 && f.write(buf, r) != (size_t)r) { wfail = true; break; }
+      total += r; last_rx = millis();
       if (len > 0) { len -= r; if (len == 0) break; }
     } else delay(2);
   }
-  f.close(); http.end(); hw.sdEnd();
+  f.close(); http.end();
+  // never leave a cut-off map on the card: it would load as a broken map
+  if (wfail || len > 0 || total <= 0) SD.remove(path);
+  hw.sdEnd();
+  if (wfail) return "SD card full or write failed";
+  if (len > 0) {
+    static char msg[48];
+    snprintf(msg, sizeof(msg), "Download cut off (%d of %d KB)", total / 1024, size / 1024);
+    termLog(C_TERM_ERR, "map download: %s", msg);
+    return msg;
+  }
   if (total <= 0) return "Empty download";
   reloadSDMaps();
   return nullptr;
@@ -3077,7 +3120,7 @@ const char* UITask::downloadMapIndex(char* buf, size_t sz, int& outlen) {
   const char* url = "https://meshdeck-os.github.io/meshdeck/maps/index.txt";
   if (!http.begin(client, url)) return "URL error";
   int code = http.GET();
-  if (code != 200) { http.end(); return "HTTP error"; }
+  if (code != 200) { http.end(); return mapHttpFail("map list", code); }
   String body = http.getString();
   http.end();
   int n = body.length();

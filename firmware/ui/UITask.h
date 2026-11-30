@@ -272,6 +272,7 @@ public:
   void  openPin(int idx);                        // open one pin's actions
   void  noteMapScreen(ScreenId id) { _last_map = id; }
   const char* downloadMapPack(const char* name);   // fetch a .mdm over WiFi to SD; nullptr = ok
+  const char* mapHttpFail(const char* what, int code);   // readable reason + Terminal log
   const char* downloadMapIndex(char* buf, size_t sz, int& outlen);  // fetch maps/index.txt over WiFi
   const char* prepareSD();                          // create /meshdeck-maps on the SD card
 

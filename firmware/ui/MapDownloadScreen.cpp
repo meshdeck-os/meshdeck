@@ -24,7 +24,7 @@ static bool ci_contains(const char* hay, const char* needle) {
 
 void MapDownloadScreen::enter() {
   _sel = 0; _top = 0; _flen = 0; _filter[0] = 0;
-  _n = 0; _nf = 0; _status = nullptr;
+  _n = 0; _nf = 0; _status = nullptr; _err[0] = 0;
   if (ui.wifiState() != 2) {
     _status = "Connect WiFi first (Settings > WiFi)";
     return;
@@ -76,6 +76,7 @@ void MapDownloadScreen::downloadSel() {
   const char* err = ui.downloadMapPack(_codes[idx]);
   if (err) {
     ui.toast(err, C_RED);
+    StrHelper::strncpy(_err, err, sizeof(_err));   // the toast is gone in 2.6 s
   } else {
     char msg[40];
     snprintf(msg, sizeof(msg), "%s map saved", _names[idx]);
@@ -120,7 +121,10 @@ void MapDownloadScreen::draw() {
   // filter / hint bar
   c.setTextColor(C_FG_FAINT);
   c.setCursor(6, SCREEN_H - 12);
-  if (_flen > 0) {
+  if (_err[0]) {
+    c.setTextColor(C_RED);
+    c.print(_err);
+  } else if (_flen > 0) {
     char line[48];
     snprintf(line, sizeof(line), "search: %s   (%d)", _filter, _nf);
     c.setTextColor(C_YELLOW);
@@ -132,6 +136,7 @@ void MapDownloadScreen::draw() {
 
 bool MapDownloadScreen::key(uint8_t k) {
   if (_status) return false;
+  _err[0] = 0;
   if (k == 0x0D) { downloadSel(); return true; }
   if (k == 0x08 || k == 0x7F) {          // backspace / delete
     if (_flen == 0) return false;        // nothing typed -> back, like other lists
@@ -149,6 +154,7 @@ bool MapDownloadScreen::key(uint8_t k) {
 
 bool MapDownloadScreen::nav(NavEvent e) {
   if (_status) return false;
+  _err[0] = 0;
   switch (e) {
     case NAV_UP:     if (_sel > 0) _sel--; return true;
     case NAV_DOWN:   if (_sel < _nf - 1) _sel++; return true;
@@ -160,6 +166,7 @@ bool MapDownloadScreen::nav(NavEvent e) {
 bool MapDownloadScreen::touch(const TouchEvent& e) {
   if (_status) return false;
   if (e.kind != TouchEvent::TAP) return false;
+  _err[0] = 0;
   if (e.y < MD_TOP) return false;
   int r = _top + (e.y - MD_TOP) / MD_ROW_H;
   if (r >= 0 && r < _nf) { _sel = r; downloadSel(); return true; }
