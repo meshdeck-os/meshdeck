@@ -354,6 +354,7 @@ int ChatScreen::buildActionList(const char* labels[CA_MAX]) {
   labels[n] = "Jump to latest";    _act_ids[n++] = CA_JUMP;
   labels[n] = "Message info";      _act_ids[n++] = CA_INFO;    // newest received message
   if (_clen > 0) { labels[n] = "Clear typed text"; _act_ids[n++] = CA_CLEAR; }
+  if (t) { labels[n] = "Delete this chat..."; _act_ids[n++] = CA_DELETE; }
   return n;
 }
 
@@ -377,6 +378,7 @@ void ChatScreen::runAction(int which) {
       openMsgInfo(idx);
       return;
     }
+    case CA_DELETE:        _overlay = OV_DELETE; return;   // asks first
     default:               _overlay = OV_NONE; return;
   }
 }
@@ -1012,6 +1014,66 @@ void ChatScreen::drawAddShareDialog() {
   c.print("Cancel");
 }
 
+// ---- Delete this chat (asks first) ----
+#define DEL_BTN_Y  168
+#define DEL_BTN_H  30
+#define DEL_BTN_W  120
+#define DEL_BTN_X0 28
+#define DEL_BTN_X1 (SCREEN_W - 28 - DEL_BTN_W)
+
+void ChatScreen::drawDeleteConfirm() {
+  GFXcanvas16& c = ui.cv();
+  c.fillScreen(C_BG);
+  ui.drawStatusBar("Delete chat");
+  DeckThread* t = cur();
+  c.setTextSize(1);
+  char nm[28];
+  ellipsize(nm, sizeof(nm), t ? t->title : "?");
+  char line[64];
+  c.setTextColor(C_FG);
+  c.setTextSize(2);
+  c.setCursor(16, STATUS_H + 22);
+  c.print("Delete this chat?");
+  c.setTextSize(1);
+  c.setCursor(16, STATUS_H + 52);
+  snprintf(line, sizeof(line), "%s", nm);
+  c.setTextColor(C_ACCENT);
+  c.print(line);
+  c.setTextColor(C_FG_DIM);
+  c.setCursor(16, STATUS_H + 70);
+  snprintf(line, sizeof(line), "Its %d message%s are removed from this T-Deck.",
+           t ? (int)t->count : 0, (t && t->count == 1) ? "" : "s");
+  c.print(line);
+  c.setCursor(16, STATUS_H + 84);
+  c.print(t && t->kind == TK_CHANNEL ? "The channel itself is kept (Channels app)."
+                                     : "The contact itself is kept (Contacts app).");
+  c.setCursor(16, STATUS_H + 98);
+  c.print("New messages will open a fresh tab.");
+  c.fillRoundRect(DEL_BTN_X0, DEL_BTN_Y, DEL_BTN_W, DEL_BTN_H, 6, C_RED);
+  c.setTextColor(C_BG);
+  c.setCursor(DEL_BTN_X0 + (DEL_BTN_W - 6 * 6) / 2, DEL_BTN_Y + 11);
+  c.print("Delete");
+  c.drawRoundRect(DEL_BTN_X1, DEL_BTN_Y, DEL_BTN_W, DEL_BTN_H, 6, C_FG_DIM);
+  c.setTextColor(C_FG);
+  c.setCursor(DEL_BTN_X1 + (DEL_BTN_W - 6 * 6) / 2, DEL_BTN_Y + 11);
+  c.print("Cancel");
+  c.setTextColor(C_FG_FAINT);
+  c.setCursor(6, SCREEN_H - 12);
+  c.print("enter/click = delete   back = cancel");
+}
+
+void ChatScreen::deleteCurrent() {
+  _overlay = OV_NONE;
+  if (_norder == 0) return;
+  int idx = _order[_tab];
+  if (!ui.store.removeThread(idx)) return;
+  ui.store.sortByRecent(_order);
+  _norder = ui.store.numThreads();
+  if (_tab >= _norder) _tab = _norder ? _norder - 1 : 0;
+  _scroll = 0;
+  ui.toast("Chat deleted", C_YELLOW);
+}
+
 DeckThread* ChatScreen::cur() {
   if (_norder == 0) return nullptr;
   return ui.store.thread(_order[_tab]);
@@ -1042,6 +1104,10 @@ void ChatScreen::draw() {
   }
   if (_overlay == OV_MSG_INFO) {
     drawMsgInfo();
+    return;
+  }
+  if (_overlay == OV_DELETE) {
+    drawDeleteConfirm();
     return;
   }
   if (_canned >= 0) {
@@ -1405,6 +1471,11 @@ bool ChatScreen::key(uint8_t k) {
     if (k == 0x0D || k == 0x1B || k == 0x08 || k == 0x7F || k == '`') _overlay = OV_NONE;
     return true;                            // the typed line underneath stays untouched
   }
+  if (_overlay == OV_DELETE) {
+    if (k == 0x0D) { deleteCurrent(); return true; }
+    if (k == 0x1B || k == 0x08 || k == 0x7F || k == '`') { _overlay = OV_NONE; return true; }
+    return true;   // nothing else while asking
+  }
   if (_overlay == OV_ACTIONS) {
     if (k == 0x0D) { runAction(_act_sel); return true; }
     if (k == 0x1B || k == 0x08 || k == 0x7F) { _overlay = OV_NONE; return true; }
@@ -1482,6 +1553,11 @@ bool ChatScreen::nav(NavEvent e) {
     if (e == NAV_SELECT || e == NAV_BACK || e == NAV_LEFT) _overlay = OV_NONE;
     return true;
   }
+  if (_overlay == OV_DELETE) {
+    if (e == NAV_SELECT) { deleteCurrent(); return true; }
+    if (e == NAV_BACK) { _overlay = OV_NONE; return true; }
+    return true;
+  }
   if (_overlay == OV_ACTIONS) {
     if (e == NAV_UP) { if (_act_sel > 0) _act_sel--; return true; }
     if (e == NAV_DOWN) { if (_act_sel < _nactions - 1) _act_sel++; return true; }
@@ -1551,6 +1627,15 @@ bool ChatScreen::touch(const TouchEvent& e) {
       if (infoHeard(ct))   { infoSave(); return true; }   // the card then offers Trace
     }
     _overlay = OV_NONE;                     // tap anywhere else closes
+    return true;
+  }
+  // ---- delete confirmation: tap Delete or Cancel (layout = drawDeleteConfirm) ----
+  if (_overlay == OV_DELETE) {
+    if (e.kind != TouchEvent::TAP) return true;
+    if (e.y >= DEL_BTN_Y && e.y < DEL_BTN_Y + DEL_BTN_H) {
+      if (e.x >= DEL_BTN_X0 && e.x < DEL_BTN_X0 + DEL_BTN_W) deleteCurrent();
+      else if (e.x >= DEL_BTN_X1 && e.x < DEL_BTN_X1 + DEL_BTN_W) _overlay = OV_NONE;
+    }
     return true;
   }
 

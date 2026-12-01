@@ -399,10 +399,19 @@ void SettingsScreen::select() {
     case SI_PRESET:
       ui.go(SCR_ONBOARD);
       break;
-    case SI_CLEARMSG:
+    case SI_CLEARMSG: {
+      // wipes every chat tab: ask by needing a second press within 4 s
+      static uint32_t armed = 0;
+      if (!armed || millis() - armed > 4000) {
+        armed = millis() ? millis() : 1;
+        ui.toast("Deletes ALL chats - press again to confirm", C_YELLOW);
+        break;
+      }
+      armed = 0;
       ui.store.clearAll();
       ui.toast("Message history cleared", C_YELLOW);
       break;
+    }
     case SI_CLEARCONTACTS: {
       if (!ui.mesh) break;
       int n = ui.mesh->getNumContacts();
