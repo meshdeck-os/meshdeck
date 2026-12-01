@@ -1864,6 +1864,23 @@ void UITask::drawStatusBar(const char* title) {
     c.setCursor(x, 5);
     c.print("B");
   }
+
+  // Software number/symbol layer (Alt+C) is on: letters type numbers, so keep
+  // a marker up the whole time, not just the short toast.
+  if (_sym_shift) {
+    x -= 24;
+    drawSymBadge(x, 3);
+  }
+}
+
+void UITask::drawSymBadge(int x, int y) {
+  if (!_sym_shift) return;
+  GFXcanvas16& c = cv();
+  c.fillRoundRect(x, y, 21, 12, 3, C_CYAN);
+  c.setTextSize(1);
+  c.setTextColor(C_BG);
+  c.setCursor(x + 2, y + 2);
+  c.print("123");
 }
 
 // ---------------------------------------------------------------- main loop
@@ -2112,6 +2129,17 @@ void UITask::dispatchInput() {
   // any input wakes the display
   uint8_t k = hw.readKey();
   if (k) Serial.printf("[kbd] raw=%u\n", k);   // diagnostics: what the keyboard sends
+
+  // readKey() resets a wedged I2C bus by itself; note each reset in the Terminal
+  {
+    static uint16_t seen_recoveries = 0;
+    uint16_t r = hw.i2cRecoveries();
+    if (r != seen_recoveries) {
+      seen_recoveries = r;
+      termLog(C_TERM_ERR, "kbd: no reply, I2C bus reset #%u%s", (unsigned)r,
+              hw.kbRecoveryPaused() ? " (pausing resets)" : "");
+    }
+  }
 
   // Software number/symbol layer. The stock keyboard chip's Alt key does NOT
   // emit numbers on many T-Deck units, so we provide our own. Alt+C reaches us

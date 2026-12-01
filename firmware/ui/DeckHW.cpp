@@ -74,12 +74,11 @@ bool DeckHW::begin(bool flip_display) {
   return true;
 }
 
-// Called ONCE from main, just before the sensor I2C scan. Recovers a wedged
-// bus, (re)starts Wire cleanly, sets a sane clock/timeout, and probes the
-// keyboard + touch. THE BUS-RECOVERY IS THE KEY FIX: a device left holding SDA
-// low (e.g. interrupted mid-read on the previous boot) stalls every I2C
-// transaction, which killed the keyboard AND touch AND hung boot for ~2 min.
-void DeckHW::initI2CDevices() {
+// Frees a wedged I2C bus and restarts Wire. Used once at boot (initI2CDevices)
+// and again at runtime by readKey() when the keyboard stops answering. Takes
+// well under a millisecond. Keyboard and GT911 touch share this bus, so this
+// unsticks both.
+void DeckHW::recoverI2CBus() {
   // Release the I2C driver so we can drive the pins by hand.
   Wire.end();
   pinMode(TDECK_I2C_SCL, OUTPUT_OPEN_DRAIN);
@@ -102,6 +101,15 @@ void DeckHW::initI2CDevices() {
   Wire.setClock(100000);      // 100 kHz - reliable for these peripherals
   Wire.setTimeOut(20);        // 20 ms, not the 1000 ms default: an absent device
                               // must never stall the UI loop for a second
+}
+
+// Called ONCE from main, just before the sensor I2C scan. Recovers a wedged
+// bus, (re)starts Wire cleanly, sets a sane clock/timeout, and probes the
+// keyboard + touch. THE BUS-RECOVERY IS THE KEY FIX: a device left holding SDA
+// low (e.g. interrupted mid-read on the previous boot) stalls every I2C
+// transaction, which killed the keyboard AND touch AND hung boot for ~2 min.
+void DeckHW::initI2CDevices() {
+  recoverI2CBus();
 
   pinMode(TDECK_TOUCH_INT, INPUT);   // GT911 free-runs with INT as input
 
@@ -239,7 +247,27 @@ uint8_t DeckHW::readKey() {
     kbWrite(KB_CMD_LIGHT, _disp_on ? _kb_duty : 0);
   }
 
-  if (Wire.requestFrom((uint8_t)TDECK_KB_ADDR, (uint8_t)1) != 1) return 0;
+  if (Wire.requestFrom((uint8_t)TDECK_KB_ADDR, (uint8_t)1) != 1) {
+    // Runtime bus recovery. A keyboard that answers sends 0x00 when idle, so
+    // ~30 failed reads in a row (about half a second) means the bus is wedged
+    // (e.g. a device holding SDA low) and keys/backspace would stop working
+    // until a reboot. Recover at most once every KB_RECOVER_GAP_MS, and only
+    // KB_RECOVER_MAX times until a read succeeds again, so a T-Deck without a
+    // keyboard does not keep resetting the bus forever.
+    if (_kb_fail_streak < 0xFFFF) _kb_fail_streak++;
+    if (_kb_fail_streak >= KB_FAIL_LIMIT &&
+        _kb_recover_tries < KB_RECOVER_MAX &&
+        (_kb_last_recover == 0 || now - _kb_last_recover >= KB_RECOVER_GAP_MS)) {
+      recoverI2CBus();
+      _kb_last_recover = millis();
+      _kb_recover_tries++;
+      _kb_fail_streak = 0;
+      _i2c_recoveries++;              // UITask logs it to Terminal + serial
+    }
+    return 0;
+  }
+  _kb_fail_streak = 0;
+  _kb_recover_tries = 0;              // keyboard answered: allow future recoveries
   if (Wire.available()) {
     uint8_t k = Wire.read();
     if (k != 0 && k != 0xFF) {      // 0x00 / 0xFF are idle values

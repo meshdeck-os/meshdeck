@@ -68,6 +68,10 @@ public:
   void setTouchMap(uint8_t m) { _touch_map = m; }   // 0..3, see readTouch()
   bool hasTouch() const { return _touch_addr != 0; }
   bool hasKeyboard() const { return _kb_present; }
+  // Number of runtime I2C bus recoveries done by readKey() since boot
+  // (UITask logs each new one to the Terminal).
+  uint16_t i2cRecoveries() const { return _i2c_recoveries; }
+  bool kbRecoveryPaused() const { return _kb_recover_tries >= KB_RECOVER_MAX; }
   void setTrackballStep(uint8_t pulses) { _tb_step = pulses < 1 ? 1 : pulses; }  // pulses per nav step
   uint32_t lastActivityMillis() const { return _last_activity; }
   void kickActivity() { _last_activity = millis(); }
@@ -92,6 +96,7 @@ public:
   const char* updateFromSD();
 
 private:
+  void recoverI2CBus();                     // unstick SDA, STOP, restart Wire
   void tbISRUpdate();
   bool gt911Read(uint8_t* buf, uint8_t nbytes);
   void mapRawTouch(int16_t rx, int16_t ry, int16_t& sx, int16_t& sy) const;
@@ -105,6 +110,14 @@ private:
   bool _kb_present = false;        // keyboard 0x55 ACKed at boot
   uint8_t _last_key = 0;           // last key byte read (for input test)
   uint32_t _last_kb_read = 0;      // keyboard poll throttle
+  // runtime I2C recovery (see readKey)
+  static const uint16_t KB_FAIL_LIMIT = 30;        // failed reads in a row (~0.5 s)
+  static const uint32_t KB_RECOVER_GAP_MS = 5000;  // min time between recoveries
+  static const uint8_t  KB_RECOVER_MAX = 3;        // then wait for a good read
+  uint16_t _kb_fail_streak = 0;
+  uint8_t  _kb_recover_tries = 0;  // recoveries since the last good read
+  uint32_t _kb_last_recover = 0;
+  uint16_t _i2c_recoveries = 0;    // total since boot
   uint8_t _tb_step = 3;            // trackball pulses required per nav step
   uint32_t _last_nav_ms = 0;       // rate-limit timestamp
   bool _flip = false;
