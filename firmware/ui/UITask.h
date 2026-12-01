@@ -10,6 +10,7 @@
 #include "SDMap.h"
 #include "NewMap.h"
 #include "Waypoints.h"
+#include "Trails.h"
 #include "Theme.h"
 #include <helpers/SensorManager.h>
 
@@ -20,7 +21,7 @@ class WebServer;   // ESP32 web server (remote screen), included only in WebScre
 enum ScreenId : uint8_t {
   SCR_HOME = 0, SCR_CHAT, SCR_CONTACTS, SCR_MAP, SCR_NEWMAPS, SCR_LASTHEARD, SCR_REPEATERS,
   SCR_TRACE, SCR_NOISE, SCR_TERMINAL, SCR_SETTINGS, SCR_QR,
-  SCR_ONBOARD, SCR_DIAG, SCR_SOS, SCR_MAPDL, SCR_WIFI, SCR_CHANNELS, SCR_VOICE, SCR_GPS, SCR_PINS, SCR_COUNT
+  SCR_ONBOARD, SCR_DIAG, SCR_SOS, SCR_MAPDL, SCR_WIFI, SCR_CHANNELS, SCR_VOICE, SCR_GPS, SCR_PINS, SCR_TRAILS, SCR_COUNT
 };
 
 class Screen {
@@ -158,6 +159,7 @@ public:
   SDMaps sdmaps;               // classic high-detail coastline packs (.mdm)
   NewMaps newmaps;             // NewMaps multi-layer OSM packs (.mdv)
   Waypoints pins;              // map pins (#25 phase 2); save with pins.save(hw)
+  Trails trails;               // GPS trail recording + the trail shown on the maps (roadmap 14)
   void reloadSDMaps();         // rescan the card (Settings action)
   MyMesh* mesh = nullptr;
   SensorManager* sensors = nullptr;

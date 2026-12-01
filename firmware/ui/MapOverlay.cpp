@@ -4,13 +4,14 @@
 
 // ---- layout (draw and hit-testing must agree) ----
 static const char* const ITEMS[] = { "GPS info", "Center on me", "Set my position here",
-                                     "Drop pin here", "Pins..." };
+                                     "Drop pin here", "Pins...", "Start trail", "Trails..." };
 static const int N_ITEMS = sizeof(ITEMS) / sizeof(ITEMS[0]);
+#define ITEM_TRAIL 5                     // "Start trail" / "Stop trail" (roadmap 14)
 
-#define MENU_RH  26
+#define MENU_RH  22
 #define MENU_W   240
 #define MENU_X   ((SCREEN_W - MENU_W) / 2)
-#define MENU_Y   (STATUS_H + 30)
+#define MENU_Y   (STATUS_H + 14)
 #define MENU_H   (N_ITEMS * MENU_RH + 16)
 
 #define CHIP_W   42
@@ -51,11 +52,12 @@ void MapOverlay::drawMenu(UITask& ui) {
     bool on = (i == _sel);
     if (on) c.fillRoundRect(MENU_X + 4, ry, MENU_W - 8, MENU_RH - 4, 4, C_BG_ALT);
     c.setTextColor(on ? C_ACCENT : C_FG_FAINT);
-    c.setCursor(MENU_X + 12, ry + 7);
+    c.setCursor(MENU_X + 12, ry + 5);
     c.print(i + 1);
-    c.setTextColor(on ? C_FG : C_FG_DIM);
-    c.setCursor(MENU_X + 28, ry + 7);
-    c.print(ITEMS[i]);
+    const bool stop = i == ITEM_TRAIL && ui.trails.recording();
+    c.setTextColor(stop ? C_RED : (on ? C_FG : C_FG_DIM));
+    c.setCursor(MENU_X + 28, ry + 5);
+    c.print(stop ? "Stop trail" : ITEMS[i]);
   }
   c.setTextColor(C_FG_FAINT);
   c.setCursor(8, SCREEN_H - 12);
@@ -145,6 +147,20 @@ void MapOverlay::run(UITask& ui, int item, double& clat, double& clon) {
     case 4:   // Pins...
       close();
       ui.go(SCR_PINS);
+      break;
+    case ITEM_TRAIL:   // Start / Stop trail
+      close();
+      if (ui.trails.recording()) {
+        ui.trails.stop(ui);
+      } else if (const char* err = ui.trails.start(ui)) {
+        ui.toast(err, C_RED);
+      } else {
+        ui.toast(ui.gpsFix() ? "Recording trail" : "Recording: waiting for GPS", C_GREEN);
+      }
+      break;
+    case 6:   // Trails...
+      close();
+      ui.go(SCR_TRAILS);
       break;
   }
 }

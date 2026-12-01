@@ -462,6 +462,39 @@ private:
   bool   _fresh = false;                     // name is still the default: typing replaces it
 };
 
+// Trails (roadmap 14): past GPS trails on the SD card. Show one on the map, or
+// delete it. Opened from the map menu ("Trails...").
+class TrailsScreen : public Screen {
+public:
+  TrailsScreen(UITask& u) : Screen(u) {}
+  void enter() override;
+  void leave() override;
+  void draw() override;
+  bool key(uint8_t c) override;
+  bool nav(NavEvent e) override;
+  bool touch(const TouchEvent& e) override;
+private:
+  enum Mode : uint8_t { LIST = 0, ACTIONS, CONFIRM_DEL };
+  static constexpr int MAX = 40;
+  void reload();
+  const TrailInfo* cur() const { return (_list && _sel >= 0 && _sel < _n) ? &_list[_sel] : nullptr; }
+  bool isLive(const TrailInfo* t) const;
+  bool isShown(const TrailInfo* t) const;
+  int  nActions() const { return 2; }
+  const char* actionLabel(int i) const;
+  void runAction(int i);
+  void doDelete();
+  void drawList();
+  void drawActions();
+  void drawConfirm();
+  int  listRows() const;
+  Mode _mode = LIST;
+  TrailInfo* _list = nullptr;              // allocated while the screen is open
+  int  _n = 0;
+  bool _sd = true;
+  int  _sel = 0, _top = 0, _act = 0, _drag_acc = 0;
+};
+
 // SOS beacon. Idle: pick the channel, see the exact message, then press Start.
 // Active: any press stops it.
 class SOSScreen : public Screen {
