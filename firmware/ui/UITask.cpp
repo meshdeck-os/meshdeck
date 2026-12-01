@@ -2429,10 +2429,12 @@ bool UITask::lockNow() {
 }
 
 // The lock stays out of the way of the call screen (MESHDECK_BETA voice: an
-// accepted incoming call opens it) and first-boot setup. It is still there
-// when you leave them.
+// accepted incoming call opens it), the incoming SOS alert (someone needs
+// help: it must be seen, and Acknowledge / Silence must work without the PIN)
+// and first-boot setup. It is still there when you leave them.
 bool UITask::lockShowing() const {
-  return _lock && _lock->showing() && _cur != SCR_VOICE && _cur != SCR_ONBOARD;
+  return _lock && _lock->showing() && _cur != SCR_VOICE && _cur != SCR_SOSALERT &&
+         _cur != SCR_ONBOARD;
 }
 
 // Remap a letter key to the number/symbol printed on it (T-Deck legend), used
