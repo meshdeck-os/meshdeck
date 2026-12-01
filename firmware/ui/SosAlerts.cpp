@@ -10,7 +10,7 @@
 
 namespace Sos {
 
-Cfg cfg = { 1, 1 };
+Cfg cfg = { 1, 1, FMT_MESHDECK, 0 };
 
 static Alert    s_alerts[SOS_ALERTS_MAX];
 static int      s_n = 0;
@@ -254,6 +254,8 @@ void loadCfg() {
   f.read((uint8_t*)&c, sizeof(c));     // a shorter (older) file leaves the rest at defaults
   f.close();
   if (c.ver == 1) cfg = c;
+  if (cfg.format > FMT_MECP) cfg.format = FMT_MESHDECK;
+  if (cfg.auto_stop > 50) cfg.auto_stop = 0;
 }
 
 void saveCfg() {
@@ -362,14 +364,37 @@ static void gotCancel(UITask& ui, const char* sender, bool dm, uint8_t chan, con
   ui.requestDraw();
 }
 
+// A word starting "ack" (ack, acked, acknowledged), case-insensitive.
+static bool hasAckWord(const char* s) {
+  for (const char* q = s; (q = findNoCase(q, "ack")) != nullptr; q++)
+    if (q == s || !isalpha((unsigned char)q[-1])) return true;
+  return false;
+}
+
+// Is this a reply acknowledging OUR running beacon? It must come in the beacon's
+// channel (or any DM) and name us, except a bare MECP "B02" with no text.
+static void checkOwnBeacon(UITask& ui, const char* sender, const char* body, bool sos,
+                           const Parsed& p, bool dm, uint8_t chan) {
+  if (!ui.sosHeardIn(dm, chan) || !ui.prefs) return;
+  const bool ack = sos ? p.kind == K_ACK : hasAckWord(body);
+  if (!ack) return;
+  char me[MD_SENDER_LEN];               // others see our name cut to this (UITask::onChannelMsg)
+  StrHelper::strncpy(me, ui.prefs->node_name, sizeof(me));
+  sanitizeAscii(me);
+  const bool named = strlen(me) >= 2 && findNoCase(body, me);
+  const bool bare_b02 = sos && p.mecp && !p.text[0];
+  if (named || bare_b02) ui.sosAcked(sender);
+}
+
 void onMessage(UITask& ui, const char* sender, const char* body, bool dm, uint8_t chan,
                const char* place, const uint8_t* key6, uint32_t ts) {
   if (!body || !body[0] || !sender) return;
   Parsed p;
-  if (!parse(body, p)) return;
+  const bool sos = parse(body, p);
   const uint32_t now = ui.epochNow();
   if (now > 1700000000UL && ts > 1700000000UL && ts + STALE_S < now) return;   // old news
-  if (!cfg.alerts) return;
+  checkOwnBeacon(ui, sender, body, sos, p, dm, chan);
+  if (!sos || !cfg.alerts) return;
   switch (p.kind) {
     case K_SOS:    gotSos(ui, p, sender, dm, chan, place ? place : "", key6); break;
     case K_ACK:    gotAck(ui, p, sender, dm, chan, key6); break;

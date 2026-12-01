@@ -7,8 +7,10 @@
  *
  *   Idle    a short form: Where (my position, or any map pin), Send to (any
  *           channel; public ones are marked), the exact message, and a Start
- *           button. Only the Start button starts a beacon.
- *   Active  the whole screen is red; any press stops the beacon.
+ *           button. Only the Start (or Drill) button starts a beacon.
+ *   Active  the whole screen is red (orange for a drill); any press stops it.
+ *   Ended   why it stopped (by you / acknowledged / after N sends), with a
+ *           button to send "I am OK" (MECP B03) or "drill over". (#5)
  *
  * Both kinds of SOS use the same beacon in UITask: it repeats every 2 minutes
  * on the chosen channel until stopped. "SOS at this pin..." in the Pins screen
@@ -22,14 +24,20 @@
 #define SO_ROW_H    26
 #define SO_WHERE_Y  (STATUS_H + 44)
 #define SO_CHAN_Y   (SO_WHERE_Y + SO_ROW_H + 4)
+#define SO_PREV_Y   (SO_CHAN_Y + SO_ROW_H + 4)
 #define SO_ALERT_Y  (SO_CHAN_Y + SO_ROW_H + 30)
 #define SO_BTN_H    32
 #define SO_BTN_Y    (SCREEN_H - 14 - SO_BTN_H - 4)
+#define SO_DRILL_W  86
+#define SO_START_W  (SO_ROW_W - SO_DRILL_W - 6)
+#define SO_DRILL_X  (SO_ROW_X + SO_START_W + 6)
+#define SO_END_BTN_Y 150
+#define SO_OK_W     200
 #define SO_LIST_TOP (STATUS_H + 24)
 #define SO_LIST_RH  22
 #define SO_FOOT     14
 
-enum { F_WHERE = 0, F_CHAN, F_ALERTS, F_START, F_N };
+enum { F_WHERE = 0, F_CHAN, F_ALERTS, F_START, F_DRILL, F_N };
 
 static bool isBackKey(uint8_t k) { return k == 0x1B || k == 0x08 || k == 0x7F || k == '`'; }
 
@@ -65,15 +73,22 @@ bool SOSScreen::target(double& lat, double& lon, const char*& pin_name) const {
   return ui.ownPos(lat, lon);
 }
 
-void SOSScreen::start() {
+void SOSScreen::start(bool drill) {
   double lat, lon;
   const char* pin;
   if (!target(lat, lon, pin)) {
     ui.toast("No position - pick a pin, or set GPS / manual", C_YELLOW);
     return;
   }
-  if (pin) ui.startSOSAt(lat, lon, pin, _chan);
-  else ui.startSOSHere(_chan);
+  if (pin) ui.startSOSAt(lat, lon, pin, _chan, drill);
+  else ui.startSOSHere(_chan, drill);
+}
+
+// Ended panel: 0 = send "I am OK" / "drill over", 1 = done.
+void SOSScreen::endPress(int b) {
+  if (b == 0) ui.sosSendOk();
+  else ui.sosDismissEnd();
+  _end_sel = 0;
 }
 
 void SOSScreen::activate(int field) {
@@ -88,7 +103,7 @@ void SOSScreen::activate(int field) {
     Sos::openList(ui);
     return;
   } else {
-    start();
+    start(field == F_DRILL);
   }
   _top = 0;
   _drag_acc = 0;
@@ -110,21 +125,23 @@ void SOSScreen::pick(int li) {
 
 void SOSScreen::draw() {
   if (ui.sosActive()) { drawActive(); return; }
+  if (ui.sosEnded()) { drawEnded(); return; }
   if (_mode == FORM) drawForm();
   else drawList();
 }
 
 void SOSScreen::drawActive() {
   GFXcanvas16& c = ui.cv();
-  c.fillScreen(C_RED);
-  ui.drawStatusBar("SOS Beacon");
+  const bool drill = ui.sosDrill();
+  c.fillScreen(drill ? C_ORANGE : C_RED);
+  ui.drawStatusBar(drill ? "SOS Drill" : "SOS Beacon");
   c.setTextSize(3);
   c.setTextColor(0xFFFF);
-  c.setCursor(120, 50);
-  c.print("SOS");
+  c.setCursor(drill ? (SCREEN_W - 5 * 18) / 2 : 120, 50);
+  c.print(drill ? "DRILL" : "SOS");
   c.setTextSize(1);
   c.setCursor(40, 96);
-  c.print("ACTIVE - broadcasting every 2 min");
+  c.print(drill ? "PRACTICE - broadcasting every 2 min" : "ACTIVE - broadcasting every 2 min");
 
   double lat, lon;
   char line[64], ch[32] = "";
@@ -146,6 +163,13 @@ void SOSScreen::drawActive() {
   ui.channelNameAt(ui.sosChannel(), ch, sizeof(ch));
   snprintf(line, sizeof(line), "to: %s", ch);
   c.setCursor(40, 148);
+  c.print(line);
+  // how many went out, and what ends it by itself
+  if (Sos::cfg.auto_stop)
+    snprintf(line, sizeof(line), "sent %d of %d - or until acknowledged", ui.sosSends(), Sos::cfg.auto_stop);
+  else
+    snprintf(line, sizeof(line), "sent %d - until stopped or acknowledged", ui.sosSends());
+  c.setCursor(40, 162);
   c.print(line);
 
   c.setTextSize(2);
@@ -169,7 +193,12 @@ void SOSScreen::drawForm() {
   c.print("Emergency beacon");
   c.setTextColor(C_FG_FAINT);
   c.setCursor(80, STATUS_H + 22);
-  c.print("repeats every 2 min until stopped");
+  {
+    char sub[48];
+    if (Sos::cfg.auto_stop) snprintf(sub, sizeof(sub), "every 2 min; ends on ack or %d sends", Sos::cfg.auto_stop);
+    else snprintf(sub, sizeof(sub), "every 2 min until stopped or acked");
+    c.print(sub);
+  }
 
   double lat = 0, lon = 0;
   const char* pin;
@@ -214,15 +243,29 @@ void SOSScreen::drawForm() {
   c.setCursor(SO_ROW_X + SO_ROW_W - 12, SO_CHAN_Y + 8);
   c.print(">");
 
-  // exactly what gets sent
-  char msg[96], shown[(SCREEN_W - 16) / 6 + 1];
-  if (pin) ui.fmtPinSOS(msg, sizeof(msg), pin, lat, lon);
-  else if (have) ui.fmtOwnSOS(msg, sizeof(msg), lat, lon);
+  // exactly what gets sent (the drill text while Drill is focused), up to two lines
+  char msg[140], shown[(SCREEN_W - 16) / 6 + 1];
+  const int cols = (SCREEN_W - 16) / 6;
+  if (have) ui.fmtSOSBeacon(msg, sizeof(msg), pin, true, lat, lon, _sel == F_DRILL,
+                            Sos::cfg.format == Sos::FMT_MECP);
   else snprintf(msg, sizeof(msg), "No position: pick a pin, or set GPS / manual");
-  ellipsize(shown, sizeof(shown), msg);
   c.setTextColor(have ? C_FG_DIM : C_YELLOW);
-  c.setCursor(SO_ROW_X, SO_CHAN_Y + SO_ROW_H + 10);
-  c.print(shown);
+  if ((int)strlen(msg) <= cols) {
+    c.setCursor(SO_ROW_X, SO_PREV_Y + 4);
+    c.print(msg);
+  } else {
+    int cut = cols;
+    for (int i = cols; i > cols / 2; i--) if (msg[i] == ' ') { cut = i; break; }
+    memcpy(shown, msg, cut);
+    shown[cut] = 0;
+    c.setCursor(SO_ROW_X, SO_PREV_Y);
+    c.print(shown);
+    const char* rest = msg + cut;
+    while (*rest == ' ') rest++;
+    ellipsize(shown, sizeof(shown), rest);
+    c.setCursor(SO_ROW_X, SO_PREV_Y + 10);
+    c.print(shown);
+  }
 
   // Received SOS alerts
   const bool on_a = _sel == F_ALERTS;
@@ -250,22 +293,73 @@ void SOSScreen::drawForm() {
   c.setCursor(SO_ROW_X + SO_ROW_W - 12, SO_ALERT_Y + 8);
   c.print(">");
 
-  // Start
-  const bool on_s = _sel == F_START;
-  c.fillRoundRect(SO_ROW_X, SO_BTN_Y, SO_ROW_W, SO_BTN_H, 6, have ? C_RED : C_BG_ALT);
+  // Start + Drill
+  const bool on_s = _sel == F_START, on_d = _sel == F_DRILL;
+  c.fillRoundRect(SO_ROW_X, SO_BTN_Y, SO_START_W, SO_BTN_H, 6, have ? C_RED : C_BG_ALT);
   if (on_s) {
-    c.drawRoundRect(SO_ROW_X, SO_BTN_Y, SO_ROW_W, SO_BTN_H, 6, 0xFFFF);
-    c.drawRoundRect(SO_ROW_X + 1, SO_BTN_Y + 1, SO_ROW_W - 2, SO_BTN_H - 2, 5, 0xFFFF);
+    c.drawRoundRect(SO_ROW_X, SO_BTN_Y, SO_START_W, SO_BTN_H, 6, 0xFFFF);
+    c.drawRoundRect(SO_ROW_X + 1, SO_BTN_Y + 1, SO_START_W - 2, SO_BTN_H - 2, 5, 0xFFFF);
+  }
+  c.fillRoundRect(SO_DRILL_X, SO_BTN_Y, SO_DRILL_W, SO_BTN_H, 6, have ? C_ORANGE : C_BG_ALT);
+  if (on_d) {
+    c.drawRoundRect(SO_DRILL_X, SO_BTN_Y, SO_DRILL_W, SO_BTN_H, 6, 0xFFFF);
+    c.drawRoundRect(SO_DRILL_X + 1, SO_BTN_Y + 1, SO_DRILL_W - 2, SO_BTN_H - 2, 5, 0xFFFF);
   }
   c.setTextSize(2);
   c.setTextColor(have ? 0xFFFF : C_FG_FAINT);
-  c.setCursor((SCREEN_W - 9 * 12) / 2, SO_BTN_Y + 9);
+  c.setCursor(SO_ROW_X + (SO_START_W - 9 * 12) / 2, SO_BTN_Y + 9);
   c.print("Start SOS");
+  c.setTextColor(have ? 0x0000 : C_FG_FAINT);
+  c.setCursor(SO_DRILL_X + (SO_DRILL_W - 5 * 12) / 2, SO_BTN_Y + 9);
+  c.print("Drill");
   c.setTextSize(1);
 
   c.setTextColor(C_FG_FAINT);
   c.setCursor(8, SCREEN_H - 11);
   c.print("up/down  enter=choose  back=close");
+}
+
+void SOSScreen::drawEnded() {
+  GFXcanvas16& c = ui.cv();
+  c.fillScreen(C_BG);
+  const bool drill = ui.sosEndDrill();
+  ui.drawStatusBar(drill ? "SOS Drill" : "SOS Beacon");
+  c.setTextSize(2);
+  c.setTextColor(drill ? C_ORANGE : C_YELLOW);
+  c.setCursor(12, STATUS_H + 14);
+  c.print(drill ? "Drill stopped" : "Beacon stopped");
+  c.setTextSize(1);
+  char line[64];
+  ellipsize(line, (SCREEN_W - 24) / 6 + 1, ui.sosEndWhy());
+  const bool acked = strncmp(ui.sosEndWhy(), "Acknowledged", 12) == 0;
+  c.setTextColor(acked ? C_GREEN : C_FG);
+  c.setCursor(12, STATUS_H + 40);
+  c.print(line);
+
+  c.setTextColor(C_FG_DIM);
+  c.setCursor(12, STATUS_H + 64);
+  c.print(drill ? "Tell everyone the drill is over:" : "Let everyone who saw the SOS know you're OK:");
+  c.setTextColor(C_FG_FAINT);
+  c.setCursor(12, STATUS_H + 78);
+  c.print("sent once, to the channel the beacon used");
+
+  const char* LBL[2] = { drill ? "Send \"drill over\"" : "Send \"I am OK\"", "Done" };
+  const int X[2] = { SO_ROW_X, SO_ROW_X + SO_OK_W + 6 };
+  const int W[2] = { SO_OK_W, SO_ROW_W - SO_OK_W - 6 };
+  const uint16_t COL[2] = { C_GREEN, C_BG_RAISED };
+  for (int b = 0; b < 2; b++) {
+    c.fillRoundRect(X[b], SO_END_BTN_Y, W[b], SO_BTN_H, 6, COL[b]);
+    if (b == _end_sel) {
+      c.drawRoundRect(X[b], SO_END_BTN_Y, W[b], SO_BTN_H, 6, 0xFFFF);
+      c.drawRoundRect(X[b] + 1, SO_END_BTN_Y + 1, W[b] - 2, SO_BTN_H - 2, 5, 0xFFFF);
+    }
+    c.setTextColor(b == 0 ? 0x0000 : C_FG);
+    c.setCursor(X[b] + (W[b] - (int)strlen(LBL[b]) * 6) / 2, SO_END_BTN_Y + 12);
+    c.print(LBL[b]);
+  }
+  c.setTextColor(C_FG_FAINT);
+  c.setCursor(8, SCREEN_H - 11);
+  c.print("L/R=choose  enter=press  back=close");
 }
 
 void SOSScreen::drawList() {
@@ -323,6 +417,10 @@ bool SOSScreen::key(uint8_t k) {
     if (k == 0x0D) { ui.toggleSOS(); return true; }
     return false;                           // back keys leave the screen; the beacon keeps going
   }
+  if (ui.sosEnded()) {
+    if (k == 0x0D) { endPress(_end_sel); return true; }
+    return false;                           // j/l move, back keys leave (panel stays)
+  }
   if (_mode == FORM) {
     if (k == 0x0D) { activate(_sel); return true; }
     return false;                           // i/k nav fallback, back keys leave
@@ -337,7 +435,17 @@ bool SOSScreen::nav(NavEvent e) {
     if (e == NAV_SELECT) { ui.toggleSOS(); return true; }
     return false;
   }
+  if (ui.sosEnded()) {
+    if (e == NAV_LEFT || e == NAV_UP)    { _end_sel = 0; return true; }
+    if (e == NAV_RIGHT || e == NAV_DOWN) { _end_sel = 1; return true; }
+    if (e == NAV_SELECT) { endPress(_end_sel); return true; }
+    return false;
+  }
   if (_mode == FORM) {
+    // Start and Drill sit side by side: left/right moves between them, never starts
+    if (e == NAV_RIGHT && _sel == F_START) { _sel = F_DRILL; return true; }
+    if (e == NAV_LEFT && _sel == F_DRILL)  { _sel = F_START; return true; }
+    if (e == NAV_RIGHT && _sel == F_DRILL) return true;
     if (e == NAV_UP)   { if (_sel > 0) _sel--; return true; }
     if (e == NAV_DOWN) { if (_sel < F_N - 1) _sel++; return true; }
     if (e == NAV_SELECT || e == NAV_RIGHT) { activate(_sel); return true; }
@@ -355,12 +463,23 @@ bool SOSScreen::touch(const TouchEvent& e) {
     if (e.kind == TouchEvent::TAP) { ui.toggleSOS(); return true; }
     return false;
   }
+  if (ui.sosEnded()) {
+    if (e.kind != TouchEvent::TAP) return false;
+    if (e.y >= SO_END_BTN_Y && e.y < SO_END_BTN_Y + SO_BTN_H && e.x >= SO_ROW_X && e.x < SO_ROW_X + SO_ROW_W)
+      endPress(e.x < SO_ROW_X + SO_OK_W + 3 ? 0 : 1);
+    return true;
+  }
   if (_mode == FORM) {
     if (e.kind != TouchEvent::TAP) return false;   // swipe right = back still works
     if (inRow(e.x, e.y, SO_WHERE_Y, SO_ROW_H)) { _sel = F_WHERE; activate(F_WHERE); return true; }
     if (inRow(e.x, e.y, SO_CHAN_Y, SO_ROW_H))  { _sel = F_CHAN; activate(F_CHAN); return true; }
     if (inRow(e.x, e.y, SO_ALERT_Y, SO_ROW_H)) { _sel = F_ALERTS; activate(F_ALERTS); return true; }
-    if (inRow(e.x, e.y, SO_BTN_Y, SO_BTN_H))   { _sel = F_START; start(); return true; }
+    if (inRow(e.x, e.y, SO_BTN_Y, SO_BTN_H)) {
+      const bool drill = e.x >= SO_DRILL_X - 3;
+      _sel = drill ? F_DRILL : F_START;
+      start(drill);
+      return true;
+    }
     return true;                            // a stray tap elsewhere does nothing
   }
   const int n = listCount();

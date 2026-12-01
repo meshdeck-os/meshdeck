@@ -17,6 +17,11 @@
  * The last SOS_ALERTS_MAX alerts are kept in RAM (gone after a restart) and
  * listed from the SOS screen.
  *
+ * Sending (roadmap item 5, UITask::sendSOSNow): the beacon stays in MeshDeck's
+ * own text unless Settings -> SOS format is MECP, can stop itself after N sends,
+ * stops when someone acknowledges it (MECP B02, or "SOS received" / "ack"
+ * naming us in that channel or a DM), and offers "I am OK" (B03) afterwards.
+ *
  * Options live in /sos.cfg on SPIFFS (not in DeckSettings).
  */
 #include "UITask.h"
@@ -72,9 +77,12 @@ Alert* at(int i);                     // 0 = newest
 Alert* byId(uint16_t id);
 
 // ---- options (/sos.cfg) ----
+enum Format : uint8_t { FMT_MESHDECK = 0, FMT_MECP = 1 };
 struct Cfg {
   uint8_t ver;
   uint8_t alerts;           // 1 = alarm + full-screen alert for incoming SOS (default)
+  uint8_t format;           // Format of our own beacon; MeshDeck text by default
+  uint8_t auto_stop;        // stop our beacon after this many sends; 0 = never (default)
 };
 extern Cfg cfg;
 void loadCfg();

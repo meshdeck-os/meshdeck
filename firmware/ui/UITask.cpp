@@ -2686,15 +2686,55 @@ void UITask::finishOnboarding() {
 
 void UITask::toggleSOS() {
   if (_sos_active) {
-    _sos_active = false;
-    _sos_pin = false;
-    _sos_chan = 0;
+    stopSOS("Stopped by you");
     toast("SOS cancelled", C_YELLOW);
     termLog(C_TERM_SYS, "SOS cancelled");
-    _dirty = true;
     return;
   }
   startSOSHere(0);          // Public
+}
+
+// End the beacon and remember why, so the SOS screen can say so and offer "I am OK".
+void UITask::stopSOS(const char* why) {
+  if (!_sos_active) return;
+  _sos_active = false;
+  _sos_ended = true;
+  StrHelper::strncpy(_sos_end_why, why, sizeof(_sos_end_why));
+  _sos_end_chan = _sos_chan;
+  _sos_end_drill = _sos_drill;
+  _sos_end_mecp = _sos_mecp;
+  _sos_pin = false;
+  _sos_chan = 0;
+  _sos_drill = false;
+  _dirty = true;
+}
+
+void UITask::sosAcked(const char* by) {
+  if (!_sos_active) return;
+  char why[40];
+  snprintf(why, sizeof(why), "Acknowledged by %s", by && by[0] ? by : "?");
+  stopSOS(why);
+  char t[64];
+  snprintf(t, sizeof(t), "SOS %s - beacon stopped", why);
+  toast(t, C_GREEN);
+  termLog(C_TERM_RX, "%s", t);
+  if (!hw.isDisplayOn()) hw.displayOn();
+  hw.kickActivity();
+  hw.chimeMessage();
+}
+
+void UITask::sosSendOk() {
+  if (!_sos_ended) return;
+  char msg[80];
+  if (_sos_end_drill)
+    snprintf(msg, sizeof(msg), "%sDRILL - SOS cancelled - drill over", _sos_end_mecp ? "MECP/3/D03 " : "");
+  else
+    snprintf(msg, sizeof(msg), "%sSOS cancelled - I am OK", _sos_end_mecp ? "MECP/2/B03 " : "");
+  if (mesh && sendChannel((uint8_t)_sos_end_chan, msg)) {
+    _sos_ended = false;
+    toast(_sos_end_drill ? "Drill over sent" : "\"I am OK\" sent", C_GREEN);
+  }
+  _dirty = true;
 }
 
 // Shared checks for both kinds of SOS. Returns false (with a toast) if it can't start.
@@ -2709,7 +2749,7 @@ static bool sosCanStart(UITask& ui, MyMesh* mesh, int channel_idx, bool active) 
   return true;
 }
 
-bool UITask::startSOSHere(int channel_idx) {
+bool UITask::startSOSHere(int channel_idx, bool drill) {
   if (!sosCanStart(*this, mesh, channel_idx, _sos_active)) return false;
   // Require a real location before the beacon can arm: a live GPS fix if a
   // module is connected, otherwise the manual position.
@@ -2722,11 +2762,15 @@ bool UITask::startSOSHere(int channel_idx) {
   }
   _sos_pin = false;
   _sos_chan = channel_idx;
+  _sos_drill = drill;
+  _sos_mecp = Sos::cfg.format == Sos::FMT_MECP;
+  _sos_sends = 0;
+  _sos_ended = false;
   _sos_active = true;
   hw.chimeError();
   _sos_last = 0;            // force an immediate first broadcast
   sendSOSNow();
-  toast("SOS ACTIVE - broadcasting", C_RED);
+  toast(drill ? "SOS DRILL - broadcasting" : "SOS ACTIVE - broadcasting", drill ? C_ORANGE : C_RED);
   _dirty = true;
   return true;
 }
@@ -2745,7 +2789,7 @@ void UITask::fmtPinSOS(char* out, size_t n, const char* label, double lat, doubl
   snprintf(out, n, "SOS! Help needed at %s @ %.5f,%.5f", label, lat, lon);
 }
 
-bool UITask::startSOSAt(double lat, double lon, const char* label, int channel_idx) {
+bool UITask::startSOSAt(double lat, double lon, const char* label, int channel_idx, bool drill) {
   if (!sosCanStart(*this, mesh, channel_idx, _sos_active)) return false;
   _sos_pin = true;
   _sos_lat = lat;
@@ -2753,29 +2797,65 @@ bool UITask::startSOSAt(double lat, double lon, const char* label, int channel_i
   StrHelper::strncpy(_sos_label, label, sizeof(_sos_label));
   sanitizeAscii(_sos_label);
   _sos_chan = channel_idx;
+  _sos_drill = drill;
+  _sos_mecp = Sos::cfg.format == Sos::FMT_MECP;
+  _sos_sends = 0;
+  _sos_ended = false;
   _sos_active = true;
   hw.chimeError();
   _sos_last = 0;            // force an immediate first broadcast
   sendSOSNow();
-  toast("SOS ACTIVE - broadcasting", C_RED);
+  toast(drill ? "SOS DRILL - broadcasting" : "SOS ACTIVE - broadcasting", drill ? C_ORANGE : C_RED);
   _dirty = true;
   return true;
 }
 
+void UITask::fmtSOSBeacon(char* out, size_t n, const char* pin_label, bool have_pos,
+                          double lat, double lon, bool drill, bool mecp) const {
+  const char* me = prefs ? prefs->node_name : "?";
+  if (!mecp) {                             // MeshDeck's own text (the default)
+    char m[110];
+    if (pin_label) fmtPinSOS(m, sizeof(m), pin_label, lat, lon);
+    else if (have_pos) fmtOwnSOS(m, sizeof(m), lat, lon);
+    else snprintf(m, sizeof(m), "SOS! %s needs help (no GPS fix)", me);
+    snprintf(out, n, "%s%s", drill ? "DRILL - " : "", m);
+    return;
+  }
+  // MECP (CC0 spec): codes first, then the position, then the readable text.
+  // Real: severity 0 MAYDAY + B01 beacon. Drill: severity 3 + D01 so MECP apps
+  // treat it as practice. P05 = "at these coordinates".
+  char said[64];
+  if (pin_label) snprintf(said, sizeof(said), "SOS! Help needed at %s", pin_label);
+  else if (have_pos) snprintf(said, sizeof(said), "SOS! %s needs help", me);
+  else snprintf(said, sizeof(said), "SOS! %s needs help (no GPS fix)", me);
+  const char* head = drill ? "MECP/3/D01 B01" : "MECP/0/B01";
+  if (pin_label || have_pos)
+    snprintf(out, n, "%s P05 %.5f,%.5f %s%s", head, lat, lon, drill ? "DRILL - " : "", said);
+  else
+    snprintf(out, n, "%s %s%s", head, drill ? "DRILL - " : "", said);
+}
+
 void UITask::sendSOSNow() {
   _sos_last = millis();
-  char msg[110];
+  char msg[140];
   double lat, lon;
   if (_sos_pin) {
-    fmtPinSOS(msg, sizeof(msg), _sos_label, _sos_lat, _sos_lon);
-  } else if (ownPos(lat, lon)) {
-    fmtOwnSOS(msg, sizeof(msg), lat, lon);
+    fmtSOSBeacon(msg, sizeof(msg), _sos_label, true, _sos_lat, _sos_lon, _sos_drill, _sos_mecp);
   } else {
-    snprintf(msg, sizeof(msg), "SOS! %s needs help (no GPS fix)",
-             prefs ? prefs->node_name : "?");
+    const bool have = ownPos(lat, lon);
+    fmtSOSBeacon(msg, sizeof(msg), nullptr, have, lat, lon, _sos_drill, _sos_mecp);
   }
   sendChannel((uint8_t)_sos_chan, msg);   // Public unless a pin SOS chose another
   termLog(C_TERM_TX, "%s", msg);
+  if (_sos_sends < 65535) _sos_sends++;
+  // optional auto-stop after N sends (Settings: SOS auto-stop; default never)
+  if (Sos::cfg.auto_stop && _sos_sends >= Sos::cfg.auto_stop) {
+    char why[40];
+    snprintf(why, sizeof(why), "Stopped after %u sends", (unsigned)_sos_sends);
+    stopSOS(why);
+    toast(why, C_YELLOW);
+    termLog(C_TERM_SYS, "SOS %s", why);
+  }
 }
 
 // ---------------------------------------------------------------- Room / repeater credentials
