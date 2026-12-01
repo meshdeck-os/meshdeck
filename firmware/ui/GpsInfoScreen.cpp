@@ -1,5 +1,6 @@
 #include "AllScreens.h"
 #include "../MyMesh.h"
+#include "CoverageLog.h"
 #include <helpers/sensors/LocationProvider.h>
 #include <math.h>
 
@@ -10,13 +11,17 @@
  *
  * HDOP and 2D/3D fix type are parsed inside MeshCore's NMEA provider but not
  * exposed through its LocationProvider interface, so they show "n/a".
+ *
+ * The last action turns the coverage log on or off (see CoverageLog.h) and
+ * shows how many lines today's file has.
  */
 
-#define GI_ROW   13
+#define GI_ROW   12
 #define GI_LBL_X 10
 #define GI_VAL_X 104
-#define GI_ACT_H 22
-#define GI_ACT_Y (SCREEN_H - 14 - 3 * GI_ACT_H)
+#define GI_ACT_H 19
+#define GI_ACT_MAX 4
+#define GI_ACT_Y (SCREEN_H - 14 - GI_ACT_MAX * GI_ACT_H)
 
 static void fmtAge(char* out, size_t n, uint32_t ms) {
   uint32_t s = ms / 1000;
@@ -26,14 +31,37 @@ static void fmtAge(char* out, size_t n, uint32_t ms) {
 }
 
 int GpsInfoScreen::nActions() const {
-  return ui.hasManualPos() ? 3 : 2;   // Center, Set manual, [Clear manual]
+  return ui.hasManualPos() ? 4 : 3;   // Center, Set manual, [Clear manual], Coverage log
 }
 
-static const char* actionLabel(int i) {
+// the coverage log toggle is always the last action
+static bool isCoverage(int i, int n) { return i == n - 1; }
+
+static void actionLabel(char* out, size_t n, int i, int count, uint16_t& col) {
+  if (isCoverage(i, count)) {
+    if (!CovLog::enabled()) {
+      snprintf(out, n, "Coverage log: off");
+      return;
+    }
+    const char* err = CovLog::error();
+    char file[16];
+    CovLog::todayFile(file, sizeof(file));
+    if (err) {
+      snprintf(out, n, "Coverage log: on - %s", err);
+      col = C_RED;
+    } else if (file[0]) {
+      snprintf(out, n, "Coverage log: on - %d lines, %s", CovLog::linesToday(), file);
+      col = C_GREEN;
+    } else {
+      snprintf(out, n, "Coverage log: on - waiting for clock");
+      col = C_YELLOW;
+    }
+    return;
+  }
   switch (i) {
-    case 0:  return "Center map on me";
-    case 1:  return "Set manual position on map";
-    default: return "Clear manual position";
+    case 0:  snprintf(out, n, "Center map on me"); break;
+    case 1:  snprintf(out, n, "Set manual position on map"); break;
+    default: snprintf(out, n, "Clear manual position"); break;
   }
 }
 
@@ -137,14 +165,18 @@ void GpsInfoScreen::draw() {
   }
 
   // actions
-  for (int i = 0; i < nActions(); i++) {
+  int na = nActions();
+  for (int i = 0; i < na; i++) {
     int ay = GI_ACT_Y + i * GI_ACT_H;
     bool on = i == _sel;
     c.fillRoundRect(8, ay, SCREEN_W - 16, GI_ACT_H - 3, 4, on ? C_BG_RAISED : C_BG_ALT);
     if (on) c.drawRoundRect(8, ay, SCREEN_W - 16, GI_ACT_H - 3, 4, C_ACCENT);
-    c.setTextColor(on ? C_FG : C_FG_DIM);
-    c.setCursor(18, ay + 6);
-    c.print(actionLabel(i));
+    char lbl[52];
+    uint16_t col = on ? C_FG : C_FG_DIM;
+    actionLabel(lbl, sizeof(lbl), i, na, col);
+    c.setTextColor(col);
+    c.setCursor(18, ay + 4);
+    c.print(lbl);
   }
   c.setTextColor(C_FG_FAINT);
   c.setCursor(8, SCREEN_H - 11);
@@ -152,6 +184,21 @@ void GpsInfoScreen::draw() {
 }
 
 void GpsInfoScreen::runAction(int i) {
+  if (isCoverage(i, nActions())) {
+    if (CovLog::enabled()) {
+      CovLog::setEnabled(false);                 // writes any waiting lines first
+      char m[40];
+      snprintf(m, sizeof(m), "Coverage log off (%d lines today)", CovLog::linesToday());
+      ui.toast(m, C_FG_DIM);
+    } else if (!CovLog::setEnabled(true)) {
+      ui.toast("No SD card - coverage log stays off", C_YELLOW);
+    } else {
+      ui.toast(ui.gpsState() == UITask::GPS_FIX ? "Coverage log on: /meshdeck/coverage"
+                                                : "Coverage log on - logs once GPS has a fix",
+               C_GREEN);
+    }
+    return;
+  }
   if (i == 0) {
     double lat, lon;
     if (!ui.ownPos(lat, lon)) { ui.toast("No position yet", C_YELLOW); return; }
@@ -160,7 +207,7 @@ void GpsInfoScreen::runAction(int i) {
     ui.openMap(UITask::MAPREQ_PICK);
   } else if (i == 2 && ui.hasManualPos()) {
     ui.clearManualPos();
-    if (_sel >= nActions()) _sel = nActions() - 1;
+    _sel = 1;                                    // the list just got shorter
     ui.toast("Manual position cleared", C_FG_DIM);
   }
 }

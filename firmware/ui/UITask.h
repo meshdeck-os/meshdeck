@@ -164,6 +164,7 @@ public:
   void onAckDelivered(uint32_t ack, const ContactInfo* contact, uint32_t trip_ms) override;
   void onAdvertSeen(const ContactInfo& contact, bool is_new, uint8_t path_len) override;
   void onRawRx(float snr, float rssi, int len) override;
+  void onRawRxBytes(float snr, float rssi, const uint8_t* raw, int len) override;
   void noteRxRoute(bool flood, uint8_t path_len, const uint8_t* path) override;
   void onDiscoverResp(uint8_t node_type, const uint8_t* pub_key, int8_t snr_in4,
                       int8_t snr_out4, uint32_t tag) override;

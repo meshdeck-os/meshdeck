@@ -86,6 +86,8 @@ public:
   virtual void onAdminResponse(const ContactInfo& from, uint32_t tag, const uint8_t* data, uint8_t len) {}
   // every packet MeshCore parsed, before routing (drives the Traffic log)
   virtual void onPacketRx(const mesh::Packet* pkt, int len, float rssi, uint32_t air_ms) {}
+  // the same packet's bytes (header, path, payload), e.g. for the coverage log
+  virtual void onRawRxBytes(float snr, float rssi, const uint8_t* raw, int len) {}
   // trace route result
   virtual void onTraceResult(uint32_t tag, uint8_t path_len, const uint8_t* path_hashes,
                              const uint8_t* path_snrs, uint8_t snr_count, float final_snr) {}
