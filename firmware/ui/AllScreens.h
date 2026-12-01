@@ -52,11 +52,29 @@ class ChatScreen : public Screen {
 public:
   ChatScreen(UITask& u) : Screen(u) {}
   void enter() override;
+  void leave() override;
   void draw() override;
   bool key(uint8_t c) override;
   bool nav(NavEvent e) override;
   bool touch(const TouchEvent& e) override;
 private:
+  // Open at the first unread message: "N new" divider + jump-to-newest pill
+  void beginThreadView();         // after choosing a thread: divider, scroll, markRead
+  void syncTracking();            // account for messages added since the last look
+  void settleRead();              // on leaving: only never-seen arrivals stay unread
+  void jumpNewest();
+  int  newestHeight(DeckThread* t, int n);      // px of the newest n bubbles + gaps
+  int  incomingInNewest(DeckThread* t, int n);  // received (not sent) among newest n
+  DeckThread* _trk = nullptr;     // thread the counters below belong to
+  uint16_t _trk_head = 0;         // its ring head when last synced
+  bool _viewing = false;          // a thread view is active (cleared in leave())
+  int  _div_k = 0;                // divider above the _div_k-th newest msg (0 = none)
+  int  _new_n = 0;                // number shown on the divider
+  int  _unseen = 0;               // newest msgs not yet fully on screen
+  int  _ack_unseen = 0;           // _unseen as of the user's last key/nav/touch
+  bool _pill_on = false;          // jump pill drawn this frame (for taps)
+  int16_t _pill_x0 = 0, _pill_y0 = 0, _pill_x1 = 0, _pill_y1 = 0;
+
   void sendCompose();
   void sendCanned(int i);
   void switchTab(int dir);
