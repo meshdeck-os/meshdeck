@@ -2,6 +2,7 @@
 #include "../MyMesh.h"
 #include "TimeZones.h"
 #include "BatteryLog.h"
+#include "GpsPower.h"
 #include <helpers/TxtDataHelpers.h>
 #include <string.h>
 
@@ -198,7 +199,10 @@ void SettingsScreen::draw() {
       case SI_TBSPEED:  snprintf(v, sizeof(v), "%d/5", ui.set.tb_speed); break;
       case SI_ADVINT:   if (ui.set.adv_interval_min) snprintf(v, sizeof(v), "%d", ui.set.adv_interval_min); else strcpy(v, "off"); break;
       case SI_PRESET:   strcpy(v, ">"); break;
-      case SI_GPS:     strcpy(v, p->gps_enabled ? "on" : "off"); break;
+      case SI_GPS:
+        if (gpsCycleMode(p)) snprintf(v, sizeof(v), "every %lu min", (unsigned long)(p->gps_interval / 60));
+        else strcpy(v, p->gps_enabled ? "on" : "off");
+        break;
       case SI_GPSINFO: strcpy(v, ">"); break;
       case SI_WIFISSID: ellipsize(v, 18, ui.wifiSsid()[0] ? ui.wifiSsid() : "(not set)"); break;
       case SI_WIFIPASS: strcpy(v, ui.wifiPass()[0] ? "****" : "(none)"); break;
@@ -363,13 +367,37 @@ void SettingsScreen::adjust(int dir) {
       ui.set.adv_interval_min = IVS[ii];
       break;
     }
-    case SI_GPS:
-      p->gps_enabled = p->gps_enabled ? 0 : 1;
-      if (p->gps_enabled && p->gps_interval == 0) p->gps_interval = 5;
+    case SI_GPS: {
+      // off -> on (always) -> every 5 / 15 / 30 / 60 min -> off (power saving #30)
+      static const uint8_t GMS[] = { 0, 0, 5, 15, 30, 60 };   // [0]=off, [1]=on
+      int gi = 0;
+      if (p->gps_enabled) {
+        gi = 1;
+        if (gpsCycleMode(p))
+          for (int i = 2; i < 6; i++) if (p->gps_interval >= (uint32_t)GMS[i] * 60) gi = i;
+      }
+      gi = (gi + (dir > 0 ? 1 : 5)) % 6;
+      if (gi == 0) {
+        p->gps_enabled = 0;
+      } else {
+        p->gps_enabled = 1;
+        if (gi == 1) {
+          if (p->gps_interval == 0 || p->gps_interval >= GPS_CYCLE_MIN_SECS) p->gps_interval = 5;
+        } else {
+          p->gps_interval = (uint32_t)GMS[gi] * 60;
+        }
+      }
       ui.mesh->applyGpsPrefs();
       ui.mesh->savePrefs();
-      ui.toast(p->gps_enabled ? "GPS on - needs a connected module" : "GPS off");
+      if (gi >= 2) {
+        char t[48];
+        snprintf(t, sizeof(t), "GPS fix every %d min, sleeps between", GMS[gi]);
+        ui.toast(t);
+      } else {
+        ui.toast(gi ? "GPS on - needs a connected module" : "GPS off");
+      }
       break;
+    }
     case SI_LOCPOL: p->advert_loc_policy = p->advert_loc_policy ? 0 : 1; break;
     case SI_AUTOADD: p->manual_add_contacts ^= 1; break;
     case SI_ROOMTRIES: {

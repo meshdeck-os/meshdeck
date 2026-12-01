@@ -3,6 +3,7 @@
 #include <RTClib.h>
 #include <SPIFFS.h>
 #include "BatteryLog.h"
+#include "GpsPower.h"
 
 #define MENU_FILE  "/meshdeck_menu.bin"
 #define MENU_MAGIC 0x314D444DUL   // "MDM1" - customizable home menu (#10)
@@ -328,7 +329,9 @@ void HomeScreen::draw() {
     {
       char g[36];
       uint16_t gcol;
-      switch (ui.gpsState()) {
+      // GPS power saving (#30): searching / sleeping, next fix in N min
+      if (ui.prefs && ui.prefs->gps_enabled && gpsCycleStatus(g, sizeof(g), gcol)) {
+      } else switch (ui.gpsState()) {
         case UITask::GPS_FIX:
           snprintf(g, sizeof(g), "GPS %.4f,%.4f", ui.sensors->node_lat, ui.sensors->node_lon);
           gcol = C_GREEN;
