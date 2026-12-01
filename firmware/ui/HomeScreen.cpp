@@ -48,6 +48,23 @@ static void openApp(UITask& ui, int i) {
   else ui.go(APPS[i].scr);
 }
 
+// ---------------------------------------------------------------- letter shortcuts (#31)
+// On Home, a letter opens the tile whose label starts with it (C Chat, M Map...).
+// E (Edit), A (Apps) and the i/j/k/l arrow keys keep their jobs, so tiles
+// starting with those letters get no shortcut. When several Home tiles share
+// a letter (C: Chat, Contacts, Channels), the letter only selects the first
+// one; pressing it again moves to the next; Enter or click opens it.
+
+static char tileLetter(int app) {
+  char l = APPS[app].label[0];
+  if (l >= 'A' && l <= 'Z') l = (char)(l - 'A' + 'a');
+  if (l < 'a' || l > 'z') return 0;
+  if (l == 'e' || l == 'a' || l == 'i' || l == 'j' || l == 'k' || l == 'l') return 0;
+  return l;
+}
+
+static char g_last_letter = 0;   // letter just used to select a shared tile; 0 = none
+
 // ---------------------------------------------------------------- shared menu state
 // g_order is a permutation of app indices; Home shows the apps whose g_off flag
 // is clear, in g_order order. Saved as: magic, count, order[count], off[count]
@@ -355,6 +372,8 @@ void HomeScreen::draw() {
     c.setTextColor(sel ? C_FG : C_FG_DIM);
     c.setCursor(gx + 28, gy + 9);
     c.print(APPS[a].label);
+    if (!_edit && tileLetter(a))   // underline = press this letter (#31)
+      c.drawFastHLine(gx + 28, gy + 18, 5, APPS[a].color);
     // unread badge on chat
     if (!_edit && APPS[a].scr == SCR_CHAT) {
       int u = ui.store.totalUnread();
@@ -383,8 +402,31 @@ bool HomeScreen::key(uint8_t k) {
     if (k == 'e' || k == 'E' || k == 0x0D) { endEdit(); return true; }
     return true;   // swallow other keys while editing
   }
+  char prev_letter = g_last_letter;
+  g_last_letter = 0;
   if (k == 'e' || k == 'E') { startEdit(-1); return true; }
   if (k == 'a' || k == 'A') { ui.go(SCR_APPS); return true; }
+  if ((k >= 'a' && k <= 'z') || (k >= 'A' && k <= 'Z')) {
+    char l = (char)(k | 0x20);
+    int first = -1, after = -1, count = 0;
+    for (int s = 0; s < nf; s++) {
+      if (tileLetter(f[s]) != l) continue;
+      count++;
+      if (first < 0) first = s;
+      if (after < 0 && s > _sel) after = s;
+    }
+    if (count == 0) return false;          // i/j/k/l etc. still move the selection
+    if (count == 1) { _sel = first; openApp(ui, f[first]); return true; }
+    bool again = prev_letter == l && _sel >= 0 && _sel < nf && tileLetter(f[_sel]) == l;
+    _sel = (again && after >= 0) ? after : first;
+    g_last_letter = l;
+    if (!again) {
+      char m[48];
+      snprintf(m, sizeof(m), "%c: %d apps - %c again = next, Enter opens", l - 32, count, l - 32);
+      ui.toast(m, C_FG_DIM);
+    }
+    return true;
+  }
   if (k >= '1' && k <= '9') { int idx = k - '1'; if (idx < nf) openApp(ui, f[idx]); return true; }
   if (k == 0x0D) {
     if (_sel == -1) ui.go(SCR_APPS);
@@ -396,6 +438,7 @@ bool HomeScreen::key(uint8_t k) {
 }
 
 bool HomeScreen::nav(NavEvent e) {
+  g_last_letter = 0;
   uint8_t f[MENU_MAX];
   int n = favs(f);
   if (_edit) {
@@ -439,6 +482,7 @@ bool HomeScreen::nav(NavEvent e) {
 }
 
 bool HomeScreen::touch(const TouchEvent& e) {
+  g_last_letter = 0;
   uint8_t f[MENU_MAX];
   int n = favs(f);
   int slot = slotAt(e.x, e.y);
@@ -475,6 +519,7 @@ bool HomeScreen::touch(const TouchEvent& e) {
 }
 
 void HomeScreen::enter() {
+  g_last_letter = 0;
   if (!g_loaded) menuLoad();
   _edit = false; _grab = -1; _drag = false;
   clampSel();
