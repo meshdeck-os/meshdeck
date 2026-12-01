@@ -24,7 +24,7 @@ class LockScreen;   // lock screen overlay (LockScreen.h)
 enum ScreenId : uint8_t {
   SCR_HOME = 0, SCR_CHAT, SCR_CONTACTS, SCR_MAP, SCR_NEWMAPS, SCR_LASTHEARD, SCR_REPEATERS,
   SCR_TRACE, SCR_NOISE, SCR_TERMINAL, SCR_SETTINGS, SCR_QR,
-  SCR_ONBOARD, SCR_DIAG, SCR_SOS, SCR_MAPDL, SCR_WIFI, SCR_CHANNELS, SCR_VOICE, SCR_GPS, SCR_APPS, SCR_PINS, SCR_FILES, SCR_UPDATE, SCR_TRAILS, SCR_TZ, SCR_BATTERY, SCR_TRAFFIC, SCR_COUNT
+  SCR_ONBOARD, SCR_DIAG, SCR_SOS, SCR_MAPDL, SCR_WIFI, SCR_CHANNELS, SCR_VOICE, SCR_GPS, SCR_APPS, SCR_PINS, SCR_FILES, SCR_UPDATE, SCR_TRAILS, SCR_TZ, SCR_BATTERY, SCR_TRAFFIC, SCR_QUICK, SCR_COUNT
 };
 
 class Screen {
@@ -254,6 +254,15 @@ public:
   void sosPinPos(double& lat, double& lon) const { lat = _sos_lat; lon = _sos_lon; }
   void fmtPinSOS(char* out, size_t n, const char* label, double lat, double lon) const;
 
+  // Quick panel (#19): one screen of toggles. Opened with a swipe down from
+  // the top edge, or QUICK_PANEL_KEY (UITask.cpp).
+  void toggleQuickPanel();             // open it, or close it if it's showing
+  // Bluetooth companion (phone app link). MeshCore can stop and restart the BLE
+  // service at runtime; the choice is kept in /bluetooth.cfg (on by default).
+  bool bluetoothOn() const;
+  bool bluetoothLinked() const;        // a phone app is connected
+  void setBluetooth(bool on);          // applies now and saves
+
   // WiFi + connectivity (T-Deck Plus: built-in GPS, WiFi on the ESP32-S3)
   void loadWifi();
   void saveWifi();
@@ -406,6 +415,8 @@ public:
 
 private:
   void dispatchInput();
+  bool quickSwipe(const TouchEvent& te);   // swipe down from the top edge -> Quick panel
+  bool loadBluetoothOn();
   void drawAll();
   void notifyPopupDraw();
   void checkDim();

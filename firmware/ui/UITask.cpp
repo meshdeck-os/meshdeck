@@ -333,6 +333,13 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   pins.load(hw);                       // map pins: SPIFFS, or the SD mirror (#25)
   trails.begin(hw);                    // close a trail cut off by a power loss (roadmap 14)
 
+  // Bluetooth companion: main.cpp starts it; turn it back off if the user
+  // switched it off in the Quick panel (#19)
+  if (!loadBluetoothOn() && _serial) {
+    _serial->disable();
+    termLog(C_TERM_SYS, "bluetooth: off (turn on in the Quick panel)");
+  }
+
   // WiFi: reconnect to the saved network on boot (T-Deck Plus)
   loadWifi();
   if (_wifi_want && _wifi_ssid[0]) { WiFi.mode(WIFI_STA); WiFi.begin(_wifi_ssid, _wifi_pass); }
@@ -372,6 +379,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   _screens[SCR_TRAFFIC]   = new TrafficScreen(*this);
   _lock = new LockScreen(*this);
   _lock->load();
+  _screens[SCR_QUICK]     = new QuickScreen(*this);
 
 
   termLog(C_TERM_SYS, "MeshDeck v%s on MeshCore %s", MESHDECK_VERSION, FIRMWARE_VERSION);
@@ -2285,6 +2293,28 @@ static uint8_t symMap(uint8_t k) {
   }
 }
 
+// Quick panel (#19) shortcuts, kept here so they're easy to change:
+//  * QUICK_PANEL_KEY: a key code no screen uses for typing. Alt+C reaches us as
+//    0x0C (Ctrl-style code), so Alt+Q is expected to arrive as 0x11. The code
+//    each key sends shows in Settings > Trackball speed (input test) and on USB
+//    serial as "[kbd] raw=". Set it to 0 to turn the key off.
+//  * A swipe down that starts within QUICK_SWIPE_TOP px of the top edge (the
+//    status bar). Drags that start there aren't passed to the screen; the lift
+//    still is (so screens can reset their drag state) unless it opened the panel.
+#define QUICK_PANEL_KEY  0x11
+#define QUICK_SWIPE_TOP  16
+
+bool UITask::quickSwipe(const TouchEvent& te) {
+  if (te.kind != TouchEvent::DRAG && te.kind != TouchEvent::RELEASE) return false;
+  if (hw.touchStartY() >= QUICK_SWIPE_TOP) return false;
+  if (te.kind == TouchEvent::DRAG) return true;
+  if (te.dy >= 40 && te.dy > abs(te.dx) && _cur != SCR_QUICK) {
+    go(SCR_QUICK);
+    return true;
+  }
+  return false;
+}
+
 void UITask::dispatchInput() {
   // any input wakes the display
   uint8_t k = hw.readKey();
@@ -2385,6 +2415,12 @@ void UITask::dispatchInput() {
     return;
   }
 
+  if (k && QUICK_PANEL_KEY && k == QUICK_PANEL_KEY) {
+    toggleQuickPanel();
+    s = _screens[_cur];
+    k = 0;
+    _dirty = true;
+  }
   if (k) {
     used = s->key(k);
     if (!used) {
@@ -2411,7 +2447,9 @@ void UITask::dispatchInput() {
     if (!used && nv == NAV_BACK) back();   // trackball press-and-hold = back
     _dirty = true;
   }
-  if (has_touch) {
+  if (has_touch && quickSwipe(te)) {
+    _dirty = true;
+  } else if (has_touch) {
     used = s->touch(te);
     if (!used && te.kind == TouchEvent::RELEASE && te.dx > 90 && abs(te.dy) < 60) back();  // swipe right = back
     _dirty = true;
@@ -3090,6 +3128,39 @@ void UITask::onLoginResult(const ContactInfo& from, bool ok) {
     }
   }
   _dirty = true;
+}
+
+// ---------------------------------------------------------------- Quick panel + Bluetooth (#19)
+
+void UITask::toggleQuickPanel() {
+  if (_cur == SCR_QUICK) back();
+  else go(SCR_QUICK);
+}
+
+// /bluetooth.cfg holds "ble=0" or "ble=1"; no file = on (the default)
+#define BLUETOOTH_FILE "/bluetooth.cfg"
+
+bool UITask::loadBluetoothOn() {
+  File f = SPIFFS.open(BLUETOOTH_FILE, "r");
+  if (!f) return true;
+  String s = f.readStringUntil('\n');
+  f.close();
+  s.trim();
+  return s != "ble=0";
+}
+
+bool UITask::bluetoothOn() const { return _serial && _serial->isEnabled(); }
+bool UITask::bluetoothLinked() const { return _serial && _serial->isEnabled() && _serial->isConnected(); }
+
+void UITask::setBluetooth(bool on) {
+  if (!_serial || on == bluetoothOn()) return;
+  bool was_linked = bluetoothLinked();
+  if (on) _serial->enable(); else _serial->disable();
+  File f = SPIFFS.open(BLUETOOTH_FILE, "w");
+  if (f) { f.print(on ? "ble=1\n" : "ble=0\n"); f.close(); }
+  termLog(C_TERM_SYS, "bluetooth: %s", on ? "on" : "off");
+  if (on) toast("Bluetooth on - phone app can connect", C_GREEN);
+  else toast(was_linked ? "Bluetooth off - phone app disconnected" : "Bluetooth off", C_YELLOW);
 }
 
 // ---------------------------------------------------------------- WiFi

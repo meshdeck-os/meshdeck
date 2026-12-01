@@ -816,6 +816,29 @@ private:
   int _sel = 0, _top = 0;
 };
 
+// ---------------------------------------------------------------- Quick panel (#19)
+
+class QuickScreen : public Screen {
+public:
+  QuickScreen(UITask& u) : Screen(u) {}
+  void enter() override;
+  void leave() override;
+  void draw() override;
+  bool key(uint8_t c) override;
+  bool nav(NavEvent e) override;
+  bool touch(const TouchEvent& e) override;
+  void tick1s() override;
+private:
+  void activate(int tile);
+  void setSlider(int which, int value, bool save_now);
+  int  sliderValue(int which) const;
+  void flushSave();
+  int  _sel = 0;               // 0..7 tiles, 8 = brightness, 9 = volume
+  int  _col = 0;               // tile column to return to from the sliders
+  int  _drag = -1;             // slider being dragged by touch, -1 = none
+  uint32_t _save_at = 0;       // millis() when a pending slider change gets saved, 0 = none
+};
+
 // ---------------------------------------------------------------- WiFi (join a network)
 
 class WifiScreen : public Screen {
