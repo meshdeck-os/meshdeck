@@ -113,6 +113,7 @@ void UITask::trackSent(DeckThread* t, DeckMsg* m, uint32_t pkt_ts, uint32_t ack,
   e->pkt_ts = pkt_ts;
   e->timeout_ms = timeout_ms;
   e->route = route;
+  e->retries = (t && t->kind == TK_CONTACT && timeout_ms) ? _dm_retries : 0;
   dtrack.addAck(e, ack);
   uint8_t hash[DT_HASH_LEN];
   if (mesh && mesh->takeOwnTextFlood(hash)) dtrack.addHash(e, hash);
@@ -120,6 +121,40 @@ void UITask::trackSent(DeckThread* t, DeckMsg* m, uint32_t pkt_ts, uint32_t ack,
 
 void UITask::onOwnFloodEcho(const uint8_t* hash, uint8_t path_len, const uint8_t* path) {
   if (dtrack.noteEcho(hash, path_len, path) && _cur == SCR_CHAT) _dirty = true;
+}
+
+// Automatic retry (Settings > DM retries): the same message again, with the
+// same timestamp and the next attempt number, which is how MeshCore retries.
+// The attempt number changes the packet (so repeaters don't drop it as seen)
+// and its ACK; the unchanged timestamp lets the receiver spot a repeat when
+// the first copy did arrive and only its ACK was lost.
+bool UITask::retryDM(DTEntry* e) {
+  if (!mesh || !e || e->attempt >= e->retries || e->attempt >= DT_ATTEMPTS - 1) return false;
+  ContactInfo* c = contactByPrefix(e->t->pub_prefix);
+  if (!c) return false;
+  if (!allowSendToContact(*c, false)) {    // room still pushing its backlog: try again shortly
+    e->sent_ms = millis() - e->timeout_ms + 2000;
+    return true;
+  }
+  mesh->takeOwnTextFlood(nullptr);
+  uint32_t ack = 0, est = 0;
+  int res = mesh->sendMessage(*c, e->pkt_ts, e->attempt + 1, e->m->text, ack, est);
+  if (res == MSG_SEND_FAILED) return false;
+  mesh->registerExpectedAck(ack, c);
+  e->attempt++;
+  e->sent_ms = millis();
+  e->timeout_ms = est;
+  e->route = res == MSG_SEND_SENT_FLOOD ? 0xFF : c->out_path_len;
+  e->m->ack = ack;
+  e->m->hops = e->route;
+  dtrack.addAck(e, ack);
+  uint8_t hash[DT_HASH_LEN];
+  if (mesh->takeOwnTextFlood(hash)) dtrack.addHash(e, hash);
+  store.save();
+  termLog(C_TERM_TX, "[DM->%s] retry %u/%u: %s", c->name, (unsigned)e->attempt,
+          (unsigned)e->retries, e->m->text);
+  if (_cur == SCR_CHAT) _dirty = true;
+  return true;
 }
 
 // Per-message ACK timer. MeshCore keeps only one send timer, so a second DM
@@ -131,6 +166,7 @@ void UITask::deliveryTick() {
     if (!e || !e->timeout_ms) continue;
     if (e->m->flags & (MF_DELIVERED | MF_FAILED)) continue;
     if (millis() - e->sent_ms < e->timeout_ms) continue;
+    if (e->attempt < e->retries && retryDM(e)) continue;
     e->m->flags |= MF_FAILED;
     store.save();
     termLog(C_TERM_ERR, "DM not delivered (no ack): %.30s", e->m->text);
