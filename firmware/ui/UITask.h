@@ -94,6 +94,16 @@ struct TermLine { uint16_t color; char text[TERM_COLS]; };
 
 // ---- noise history ----
 #define NOISE_SAMPLES 320
+
+// ---- channel activity: one bucket per minute, last hour ----
+#define CHAN_MINUTES 60
+struct ChanMinute {
+  uint32_t rx_ms;     // estimated airtime of packets we received
+  uint32_t tx_ms;     // measured airtime of our own transmissions
+  uint16_t pkts;      // packets received
+  uint16_t ncnt;      // noise floor samples taken
+  int32_t  nsum;      // sum of those samples (dBm)
+};
 // ---- ChatScreen layout constants (needed because draw() lives here) ----
 #define TAB_H      16
 #define INPUT_H    22
@@ -322,6 +332,13 @@ public:
   // noise
   const int8_t* noiseRing(int& head) const { head = _noise_head; return _noise; }
   int lastNoise() const { return _last_noise; }
+  // channel activity ring: cur = bucket of the running minute, count = valid
+  // buckets (incl. cur, max CHAN_MINUTES), cur_ms = time spent in the running minute
+  const ChanMinute* chanRing(int& cur, int& count, uint32_t& cur_ms) const {
+    cur = _chan_cur; count = _chan_count;
+    cur_ms = _chan_count ? millis() - _chan_start : 0;
+    return _chan;
+  }
   float lastRxRssi() const { return _last_rx_rssi; }
   float lastRxSnr() const { return _last_rx_snr; }
   uint32_t lastRxMillis() const { return _last_rx_millis; }
@@ -463,6 +480,13 @@ private:
   int8_t _noise[NOISE_SAMPLES];
   int _noise_head = 0;
   int _last_noise = -120;
+  // channel activity (Noise screen 10 min / 1 h views)
+  ChanMinute _chan[CHAN_MINUTES];
+  int _chan_cur = 0;
+  int _chan_count = 0;               // 0 = not started yet
+  uint32_t _chan_start = 0;          // millis() when the running minute began
+  unsigned long _chan_tx_last = 0;   // mesh->getTotalAirTime() at last sample
+  void chanSample(int noise_dbm);
   float _last_rx_rssi = -130, _last_rx_snr = 0;
   uint32_t _last_rx_millis = 0;
   uint32_t _rx_count = 0;            // total raw packets received (diagnostics)

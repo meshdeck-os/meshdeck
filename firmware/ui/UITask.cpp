@@ -257,6 +257,7 @@ void UITask::earlyInit() {
   _term = (TermLine*)heap_caps_malloc(sizeof(TermLine) * TERM_LINES, MALLOC_CAP_SPIRAM);
   if (!_term) _term = (TermLine*)malloc(sizeof(TermLine) * TERM_LINES);
   memset(_noise, -128, sizeof(_noise));
+  memset(_chan, 0, sizeof(_chan));
 }
 
 void UITask::bootStatus(const char* msg) {
@@ -1393,13 +1394,65 @@ void UITask::onAdvertSeen(const ContactInfo& contact, bool is_new, uint8_t path_
 
 }
 
+// Estimated LoRa time on air (ms) for a packet of len bytes with the current
+// radio settings: explicit header, CRC on, MeshCore's preamble (32 symbols up
+// to SF8, 16 above), low data rate optimisation when a symbol lasts > 16 ms.
+static uint32_t loraAirtimeMs(int len, uint8_t sf, float bw_khz, uint8_t cr) {
+  if (sf < 5 || sf > 12 || bw_khz <= 0.f || len <= 0) return 0;
+  if (cr < 5 || cr > 8) cr = 5;                  // prefs store 5..8 for 4/5..4/8
+  float tsym = (float)(1UL << sf) / bw_khz;      // ms per symbol
+  int de = tsym > 16.f ? 1 : 0;
+  int npre = sf <= 8 ? 32 : 16;
+  int num = 8 * len - 4 * sf + 28 + 16;          // +16 = CRC, explicit header
+  int den = 4 * (sf - 2 * de);
+  int blocks = num > 0 ? (num + den - 1) / den : 0;
+  float nsym = npre + 4.25f + 8 + blocks * cr;
+  return (uint32_t)(nsym * tsym + 0.5f);
+}
+
 void UITask::onRawRx(float snr, float rssi, int len) {
   _last_rx_rssi = rssi;
   _last_rx_snr = snr;
   _last_rx_millis = millis();
   _rx_count++;
+  if (_chan_count) {
+    ChanMinute& b = _chan[_chan_cur];
+    if (b.pkts < 0xFFFF) b.pkts++;
+    if (prefs) b.rx_ms += loraAirtimeMs(len, prefs->sf, prefs->bw, prefs->cr);
+  }
   if (_cur == SCR_DIAG) _dirty = true;
   termLog(C_TERM_SYS, "rx: %d bytes, rssi %d, snr %s", len, (int)rssi, StrHelper::ftoa(snr));
+}
+
+// Called 4x/sec from loop(): rolls the per-minute buckets, adds the noise
+// sample and our own transmit time since the last call.
+void UITask::chanSample(int noise_dbm) {
+  uint32_t now = millis();
+  unsigned long tx = mesh ? mesh->getTotalAirTime() : 0;
+  if (!_chan_count) {                      // first call: start the first minute
+    memset(_chan, 0, sizeof(_chan));
+    _chan_cur = 0;
+    _chan_count = 1;
+    _chan_start = now;
+    _chan_tx_last = tx;
+  }
+  int rolls = 0;
+  while (now - _chan_start >= 60000UL && rolls < CHAN_MINUTES) {
+    _chan_start += 60000UL;
+    _chan_cur = (_chan_cur + 1) % CHAN_MINUTES;
+    memset(&_chan[_chan_cur], 0, sizeof(ChanMinute));
+    if (_chan_count < CHAN_MINUTES) _chan_count++;
+    rolls++;
+  }
+  if (now - _chan_start >= 60000UL) _chan_start = now;   // stalled > 1 h: resync
+
+  ChanMinute& b = _chan[_chan_cur];
+  if (tx >= _chan_tx_last) b.tx_ms += (uint32_t)(tx - _chan_tx_last);
+  _chan_tx_last = tx;
+  if (noise_dbm < 0 && noise_dbm > -160 && b.ncnt < 0xFFFF) {   // 0 = not calibrated yet
+    b.nsum += noise_dbm;
+    b.ncnt++;
+  }
 }
 
 void UITask::onTraceResult(uint32_t tag, uint8_t path_len, const uint8_t* path_hashes,
@@ -1979,6 +2032,7 @@ void UITask::loop() {
     int8_t v = _last_noise < -128 ? -128 : (_last_noise > 0 ? 0 : (int8_t)_last_noise);
     _noise[_noise_head] = v;
     _noise_head = (_noise_head + 1) % NOISE_SAMPLES;
+    chanSample(_last_noise);
     if (_cur == SCR_NOISE && hw.isDisplayOn()) _dirty = true;
   }
 
