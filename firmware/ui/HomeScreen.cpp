@@ -444,6 +444,10 @@ bool HomeScreen::key(uint8_t k) {
     return true;
   }
   if (k >= '1' && k <= '9') { int idx = k - '1'; if (idx < nf) openApp(ui, f[idx]); return true; }
+  if (k == '0' || k == '$') {   // lock now ('$' is the key with 0 printed on it)
+    if (!ui.lockNow()) ui.toast("Lock screen is off (Settings)", C_FG_DIM);
+    return true;
+  }
   if (k == 0x0D) {
     if (_sel == -1) ui.go(SCR_APPS);
     else if (_sel == -2) startEdit(-1);
