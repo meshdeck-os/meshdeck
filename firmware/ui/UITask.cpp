@@ -8,6 +8,7 @@
 #include "TrafficLog.h"
 #include "LockScreen.h"
 #include "CoverageLog.h"
+#include "SosAlerts.h"
 #include <helpers/TxtDataHelpers.h>
 #include <helpers/AdvertDataHelpers.h>
 #include <helpers/ChannelDetails.h>
@@ -352,6 +353,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   dtrack.bind(&store);
   loadDmRetries();
   loadRoomCreds();
+  Sos::loadCfg();                 // incoming SOS alert options (/sos.cfg)
   // Auto-login saved rooms a few seconds after boot (mesh + paths settle)
   if (_room_cred_n > 0) _auto_login_at = millis() + 8000;
 
@@ -389,6 +391,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   _screens[SCR_TELEMETRY] = new TelemetryScreen(*this);
   _screens[SCR_BACKUP]    = new BackupScreen(*this, false);
   _screens[SCR_RESTORE]   = new BackupScreen(*this, true);
+  _screens[SCR_SOSALERT]  = new SosAlertScreen(*this);
 
 
   termLog(C_TERM_SYS, "MeshDeck v%s on MeshCore %s", MESHDECK_VERSION, FIRMWARE_VERSION);
@@ -1358,6 +1361,15 @@ void UITask::onContactMsg(const ContactInfo& from, const char* text, uint32_t se
     return;
   }
 
+  // Incoming SOS (MeshDeck text or MECP): alarm + full-screen alert (roadmap #4)
+  if (from.type != ADV_TYPE_REPEATER) {
+    char place[24];
+    if (from.type == ADV_TYPE_ROOM) snprintf(place, sizeof(place), "room %s", from.name);
+    else StrHelper::strncpy(place, "direct message", sizeof(place));
+    sanitizeAscii(place);
+    Sos::onMessage(*this, sender_clean, body_clean, true, 0, place, from.id.pub_key, ts);
+  }
+
   char buf[48];
   if (from.type == ADV_TYPE_ROOM)
     snprintf(buf, sizeof(buf), "%s | %.20s", from.name, body_clean);
@@ -1442,6 +1454,16 @@ void UITask::onChannelMsg(uint8_t channel_idx, const char* channel_name, const c
   if (mutes.senderBlocked(sender)) {
     termLog(C_TERM_SYS, "hidden: %s is blocked", sender);
     return;
+  }
+
+  // Incoming SOS: alarm + full-screen alert (roadmap #4). Checked before the
+  // repeat collapse and the mute below, so a repeated beacon still updates
+  // its alert and an SOS in a muted channel still alerts.
+  {
+    char place[24];
+    snprintf(place, sizeof(place), "#%s", channel_name ? channel_name : "?");
+    sanitizeAscii(place);
+    Sos::onMessage(*this, sender, body_clean, false, channel_idx, place, nullptr, msg_ts);
   }
 
   DeckThread* t = store.forChannel(channel_idx, channel_name);
@@ -2244,6 +2266,7 @@ void UITask::loop() {
   if (_sos_active && millis() - _sos_last > 120000UL) {
     sendSOSNow();
   }
+  Sos::loop(*this);                        // received SOS: pop-up + alarm
 
   // NTP clock sync: when WiFi is connected, fetch UTC once and set the RTC.
   if (wifiState() == 2) {

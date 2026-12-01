@@ -1,4 +1,5 @@
 #include "MapOverlay.h"
+#include "SosAlerts.h"
 #include "../MyMesh.h"
 #include <math.h>
 
@@ -214,6 +215,7 @@ void MapOverlay::drawPins(UITask& ui, double clat, double clon, float scale, boo
       c.print(w->name);
     }
   }
+  Sos::drawOnMap(ui, clat, clon, scale);   // received SOS positions (red)
 }
 
 int MapOverlay::pinAt(UITask& ui, int px, int py, double clat, double clon, float scale) {

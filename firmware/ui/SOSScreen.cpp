@@ -1,5 +1,6 @@
 #include "AllScreens.h"
 #include "../MyMesh.h"
+#include "SosAlerts.h"
 
 /*
  * SOS beacon screen.
@@ -12,6 +13,8 @@
  * Both kinds of SOS use the same beacon in UITask: it repeats every 2 minutes
  * on the chosen channel until stopped. "SOS at this pin..." in the Pins screen
  * opens this screen with Where already set to that pin. (#25 phase 3)
+ *
+ * "Received" lists the SOS alerts that came in from others (SosAlerts.h).
  */
 
 #define SO_ROW_X    8
@@ -19,13 +22,14 @@
 #define SO_ROW_H    26
 #define SO_WHERE_Y  (STATUS_H + 44)
 #define SO_CHAN_Y   (SO_WHERE_Y + SO_ROW_H + 4)
+#define SO_ALERT_Y  (SO_CHAN_Y + SO_ROW_H + 30)
 #define SO_BTN_H    32
 #define SO_BTN_Y    (SCREEN_H - 14 - SO_BTN_H - 4)
 #define SO_LIST_TOP (STATUS_H + 24)
 #define SO_LIST_RH  22
 #define SO_FOOT     14
 
-enum { F_WHERE = 0, F_CHAN, F_START, F_N };
+enum { F_WHERE = 0, F_CHAN, F_ALERTS, F_START, F_N };
 
 static bool isBackKey(uint8_t k) { return k == 0x1B || k == 0x08 || k == 0x7F || k == '`'; }
 
@@ -80,6 +84,9 @@ void SOSScreen::activate(int field) {
     _mode = PICK_CHAN;
     _lsel = 0;
     for (int i = 0; i < ui.channelCount(); i++) if (ui.channelSlotAt(i) == _chan) _lsel = i;
+  } else if (field == F_ALERTS) {
+    Sos::openList(ui);
+    return;
   } else {
     start();
   }
@@ -217,6 +224,32 @@ void SOSScreen::drawForm() {
   c.setCursor(SO_ROW_X, SO_CHAN_Y + SO_ROW_H + 10);
   c.print(shown);
 
+  // Received SOS alerts
+  const bool on_a = _sel == F_ALERTS;
+  c.fillRoundRect(SO_ROW_X, SO_ALERT_Y, SO_ROW_W, SO_ROW_H - 2, 4, on_a ? C_BG_RAISED : C_BG_ALT);
+  if (on_a) c.drawRoundRect(SO_ROW_X, SO_ALERT_Y, SO_ROW_W, SO_ROW_H - 2, 4, C_ACCENT);
+  c.setTextColor(C_FG_FAINT);
+  c.setCursor(SO_ROW_X + 8, SO_ALERT_Y + 8);
+  c.print("Received");
+  {
+    char rv[64], age[16];
+    bool open = false;
+    for (int i = 0; i < Sos::count(); i++) if (Sos::at(i)->status == Sos::ST_ACTIVE) open = true;
+    if (const Sos::Alert* a = Sos::at(0)) {
+      Sos::fmtAge(age, sizeof(age), a->last_ms);
+      snprintf(rv, sizeof(rv), "%d - last: %s, %s", Sos::count(), a->from, age);
+    } else {
+      snprintf(rv, sizeof(rv), "none yet");
+    }
+    ellipsize(shown, (SO_ROW_W - 64 - 20) / 6 + 1, rv);
+    c.setTextColor(open ? C_RED : C_FG);
+    c.setCursor(SO_ROW_X + 64, SO_ALERT_Y + 8);
+    c.print(shown);
+  }
+  c.setTextColor(C_FG_DIM);
+  c.setCursor(SO_ROW_X + SO_ROW_W - 12, SO_ALERT_Y + 8);
+  c.print(">");
+
   // Start
   const bool on_s = _sel == F_START;
   c.fillRoundRect(SO_ROW_X, SO_BTN_Y, SO_ROW_W, SO_BTN_H, 6, have ? C_RED : C_BG_ALT);
@@ -326,6 +359,7 @@ bool SOSScreen::touch(const TouchEvent& e) {
     if (e.kind != TouchEvent::TAP) return false;   // swipe right = back still works
     if (inRow(e.x, e.y, SO_WHERE_Y, SO_ROW_H)) { _sel = F_WHERE; activate(F_WHERE); return true; }
     if (inRow(e.x, e.y, SO_CHAN_Y, SO_ROW_H))  { _sel = F_CHAN; activate(F_CHAN); return true; }
+    if (inRow(e.x, e.y, SO_ALERT_Y, SO_ROW_H)) { _sel = F_ALERTS; activate(F_ALERTS); return true; }
     if (inRow(e.x, e.y, SO_BTN_Y, SO_BTN_H))   { _sel = F_START; start(); return true; }
     return true;                            // a stray tap elsewhere does nothing
   }
