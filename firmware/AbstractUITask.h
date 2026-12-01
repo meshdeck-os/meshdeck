@@ -84,6 +84,8 @@ public:
   // reply to a repeater admin request (MyMesh::sendAdminRequest); data is the
   // reply body after the 4-byte tag
   virtual void onAdminResponse(const ContactInfo& from, uint32_t tag, const uint8_t* data, uint8_t len) {}
+  // every packet MeshCore parsed, before routing (drives the Traffic log)
+  virtual void onPacketRx(const mesh::Packet* pkt, int len, float rssi, uint32_t air_ms) {}
   // trace route result
   virtual void onTraceResult(uint32_t tag, uint8_t path_len, const uint8_t* path_hashes,
                              const uint8_t* path_snrs, uint8_t snr_count, float final_snr) {}

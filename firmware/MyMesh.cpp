@@ -301,6 +301,11 @@ void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
   }
 }
 
+// MeshDeck: every parsed packet (type, route, path) for the Traffic log
+void MyMesh::logRx(mesh::Packet* pkt, int len, float score) {
+  if (_ui) _ui->onPacketRx(pkt, len, _radio->getLastRSSI(), _radio->getEstAirtimeFor(len));
+}
+
 bool MyMesh::isAutoAddEnabled() const {
   return (_prefs.manual_add_contacts & 1) == 0;
 }

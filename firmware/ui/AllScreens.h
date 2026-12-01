@@ -407,6 +407,38 @@ private:
   int _view = 0;   // 0 = live 80 s, 1 = 10 min, 2 = 1 h
 };
 
+// ---------------------------------------------------------------- Traffic log
+
+// Received packets of the last hour (see TrafficLog.h). List newest first,
+// left/right filters by type, Enter opens the details of one packet.
+class TrafficScreen : public Screen {
+public:
+  TrafficScreen(UITask& u) : Screen(u) {}
+  void enter() override;
+  void draw() override;
+  bool key(uint8_t c) override;
+  bool nav(NavEvent e) override;
+  bool touch(const TouchEvent& e) override;
+  void tick1s() override { ui.requestDraw(); }   // keep ages fresh
+private:
+  void rebuild();                    // filtered list of seqs, newest first
+  int  selIndex();                   // index of the selected packet in _seqs
+  void moveSel(int delta);
+  void openDetails();
+  void stepDetails(int delta);       // previous / next packet while in details
+  void drawList();
+  void drawDetails();
+  uint32_t _seqs[100];
+  int _n = 0;
+  uint32_t _sel_seq = 0;             // 0 = follow the newest packet
+  int _top = 0;
+  uint8_t _filter = 0;
+  bool _details = false;
+  uint32_t _det_seq = 0;
+  int _det_scroll = 0;
+  int _det_lines = 0;                // total detail lines at last draw
+};
+
 // ---------------------------------------------------------------- Terminal
 
 class TerminalScreen : public Screen {
