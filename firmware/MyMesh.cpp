@@ -1002,6 +1002,19 @@ void MyMesh::onContactResponse(const ContactInfo &contact, const uint8_t *data, 
   uint32_t tag;
   memcpy(&tag, data, 4);
 
+  // -- Repeater admin reply (status / neighbours) --
+  // Our own request tags (our clock, unique), so check them first: a status
+  // reply's first bytes could otherwise look like a voice ACK.
+  if (tag != 0) {
+    for (int i = 0; i < (int)(sizeof(admin_reqs) / sizeof(admin_reqs[0])); i++) {
+      if (admin_reqs[i].tag == tag && memcmp(admin_reqs[i].prefix, contact.id.pub_key, 4) == 0) {
+        admin_reqs[i].tag = 0;
+        if (_ui) _ui->onAdminResponse(contact, tag, &data[4], (uint8_t)(len - 4));
+        return;
+      }
+    }
+  }
+
   // ── Voice ACK ──────────────────────────────────────────────
   // Preferred (MeshCore-style): [tag:4][type][ver][ack_flags][seq][eos][0]
   // Legacy (no tag prefix):     [type][ver][ack_flags][seq][eos][0]
@@ -1039,6 +1052,7 @@ void MyMesh::onContactResponse(const ContactInfo &contact, const uint8_t *data, 
       // Legacy repeater login OK text
       ok = true;
       startConnection(contact, kDefaultKeepAliveSecs);
+      noteLoginInfo(contact, tag, -1);
       out_frame[i++] = PUSH_CODE_LOGIN_SUCCESS;
       out_frame[i++] = 0;
       memcpy(&out_frame[i], contact.id.pub_key, 6);
@@ -1057,6 +1071,8 @@ void MyMesh::onContactResponse(const ContactInfo &contact, const uint8_t *data, 
       i += 4;
       out_frame[i++] = (len > 7) ? data[7] : 0;
       out_frame[i++] = (len > 12) ? data[12] : 0;
+      // tag here is the server's clock; data[6] = 1 if we are admin
+      noteLoginInfo(contact, tag, (len > 6) ? (int8_t)(data[6] ? 1 : 0) : (int8_t)-1);
     } else {
       // Companion treats any other payload as login FAIL
       ok = false;
@@ -1114,6 +1130,49 @@ void MyMesh::onContactResponse(const ContactInfo &contact, const uint8_t *data, 
     i += (len - 4);
     _serial->writeFrame(out_frame, i);
   }
+}
+
+uint32_t MyMesh::sendAdminRequest(const ContactInfo& to, const uint8_t* req, uint8_t len, uint32_t& est_timeout) {
+  if (!req || len == 0) return 0;
+  uint32_t tag = 0;
+  est_timeout = 0;
+  int res = (len == 1) ? sendRequest(to, req[0], tag, est_timeout)
+                       : sendRequest(to, req, len, tag, est_timeout);
+  if (res == MSG_SEND_FAILED || tag == 0) return 0;
+  AdminReq& r = admin_reqs[next_admin_req];
+  next_admin_req = (uint8_t)((next_admin_req + 1) % (sizeof(admin_reqs) / sizeof(admin_reqs[0])));
+  r.tag = tag;
+  memcpy(r.prefix, to.id.pub_key, 4);
+  return tag;
+}
+
+void MyMesh::noteLoginInfo(const ContactInfo& contact, uint32_t their_clock, int8_t is_admin) {
+  const int n = (int)(sizeof(login_info) / sizeof(login_info[0]));
+  LoginInfo* e = nullptr;
+  for (int i = 0; i < n; i++)
+    if (memcmp(login_info[i].prefix, contact.id.pub_key, 6) == 0) { e = &login_info[i]; break; }
+  if (!e) {
+    e = &login_info[next_login_info];
+    next_login_info = (uint8_t)((next_login_info + 1) % n);
+  }
+  memcpy(e->prefix, contact.id.pub_key, 6);
+  e->their_clock = their_clock;
+  e->our_clock = getRTCClock()->getCurrentTime();
+  e->is_admin = is_admin;
+}
+
+bool MyMesh::getLoginInfo(const uint8_t* prefix6, uint32_t& their_clock, uint32_t& our_clock, int8_t& is_admin) const {
+  if (!prefix6) return false;
+  for (int i = 0; i < (int)(sizeof(login_info) / sizeof(login_info[0])); i++) {
+    const LoginInfo& e = login_info[i];
+    if (e.our_clock != 0 && memcmp(e.prefix, prefix6, 6) == 0) {
+      their_clock = e.their_clock;
+      our_clock = e.our_clock;
+      is_admin = e.is_admin;
+      return true;
+    }
+  }
+  return false;
 }
 
 // Node discover (MeshCore control packets, zero-hop). Repeaters answer a
@@ -1294,6 +1353,10 @@ MyMesh::MyMesh(mesh::Radio &radio, mesh::RNG &rng, mesh::RTCClock &rtc, SimpleMe
   memset(advert_paths, 0, sizeof(advert_paths));
   memset(send_scope.key, 0, sizeof(send_scope.key));
   send_unscoped = false;
+  memset(admin_reqs, 0, sizeof(admin_reqs));
+  next_admin_req = 0;
+  memset(login_info, 0, sizeof(login_info));
+  next_login_info = 0;
 
   // defaults
   memset(&_prefs, 0, sizeof(_prefs));

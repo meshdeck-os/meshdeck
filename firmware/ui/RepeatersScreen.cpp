@@ -52,6 +52,10 @@ void RepeatersScreen::ensureConsoleFor(const uint8_t* prefix6) {
 void RepeatersScreen::onCliResponse(const char* from, const char* text) {
   // Local UI lines (">") only while a console is open
   if (_mode != MODE_CONSOLE) return;
+  addLine(from, text);
+}
+
+void RepeatersScreen::addLine(const char* from, const char* text) {
   if (_cn >= 14) {
     memmove(&_clines[0], &_clines[1], sizeof(CLine) * 13);
     _cn = 13;
@@ -64,6 +68,14 @@ void RepeatersScreen::onCliResponse(const char* from, const char* text) {
 }
 
 void RepeatersScreen::onPeerLine(const uint8_t* prefix6, const char* from, const char* text) {
+  // Admin tabs: a reply to an action, and keep the console history complete
+  if (prefix6 && _admin_bound && memcmp(_admin_prefix, prefix6, 6) == 0 &&
+      (_mode == MODE_ADMIN || _mode == MODE_CONSOLE))
+    adminCliLine(text);
+  if (_mode == MODE_ADMIN) {
+    if (consoleIsFor(prefix6)) addLine(from, text);
+    return;
+  }
   // Only traffic for the peer whose console is open
   if (_mode != MODE_CONSOLE) return;
   if (!consoleIsFor(prefix6)) return;
@@ -86,16 +98,30 @@ void RepeatersScreen::replaceWaitingLine(const char* from, const char* text) {
 }
 
 void RepeatersScreen::onLoginFinished(const char* name, bool ok) {
+  const bool was_waiting = _awaiting_login;
   _awaiting_login = false;
-  if (_mode != MODE_CONSOLE) return;
+  if (_mode != MODE_CONSOLE) { _admin_after_login = false; return; }
+  // "sys" = UITask's login timeout (no reply at all); only one login is
+  // pending at a time, so if this console was waiting it was ours
+  const bool timeout = name && strcmp(name, "sys") == 0;
+  if (timeout && !was_waiting) return;
   // Only update if this login result is for the console's peer
-  if (name && name[0] && _sel < _n) {
-    if (strcmp(_names[_sel], name) != 0) return;
+  if (name && name[0] && !timeout && _sel < _n) {
+    char nm[sizeof(_names[0])];
+    StrHelper::strncpy(nm, name, sizeof(nm));
+    sanitizeAscii(nm);               // _names are sanitised too
+    if (strcmp(_names[_sel], nm) != 0) return;
   }
+  const bool to_admin = _admin_after_login;
+  _admin_after_login = false;
   if (ok)
     replaceWaitingLine(name ? name : "sys", "LOGIN OK - session active");
+  else if (timeout)
+    replaceWaitingLine("sys", "LOGIN: no reply (timed out)");
   else
     replaceWaitingLine(name ? name : "sys", "LOGIN FAILED");
+  // Repeater login started here: go straight to its Status tab
+  if (ok && to_admin) openAdmin(TAB_STATUS);
 }
 
 void RepeatersScreen::openLogin() {
@@ -103,6 +129,7 @@ void RepeatersScreen::openLogin() {
   if (!ct) return;
   ensureConsoleFor(ct->id.pub_key);
   _mode = MODE_LOGIN;
+  _console_from_admin = false;
   _llen = 0;
   _line[0] = 0;
   _show_pwd = false;
@@ -131,12 +158,15 @@ void RepeatersScreen::submitLogin() {
     ensureConsoleFor(ct->id.pub_key);
     _mode = MODE_CONSOLE;
     _awaiting_login = true;
+    _admin_after_login = (ct->type == ADV_TYPE_REPEATER);
     onCliResponse(">", "login sent...");
     onCliResponse(">", "waiting for reply...");
     // If already connected, beginRoomLogin returns true without a wait
     if (ui.mesh && ui.mesh->isLoggedInto(ct->id.pub_key)) {
       _awaiting_login = false;
+      _admin_after_login = false;
       onCliResponse(">", "already in session");
+      if (ct->type == ADV_TYPE_REPEATER) openAdmin(TAB_STATUS);
     }
   } else {
     // beginRoomLogin already toasted (send fail / busy). Stay on login with
@@ -156,6 +186,7 @@ void RepeatersScreen::openConsole() {
   if (ct) ensureConsoleFor(ct->id.pub_key);
   else if (_sel < _n) ensureConsoleFor(_prefixes[_sel]);
   _mode = MODE_CONSOLE;
+  _console_from_admin = false;
   _llen = 0;
   _line[0] = 0;
 }
@@ -187,6 +218,7 @@ void RepeatersScreen::draw() {
   c.fillScreen(C_BG);
   c.setTextSize(1);
   if (_mode == MODE_SCAN) { drawScan(); return; }
+  if (_mode == MODE_ADMIN) { drawAdmin(); return; }
 
   // -- Login dialog ------------------------------------------
   if (_mode == MODE_LOGIN) {
@@ -538,7 +570,9 @@ void RepeatersScreen::sendLine() {
   // Room backlog sync: any TX to the room contends with stop-and-wait push ACKs
   if (!ui.allowSendToContact(*ct, true)) return;
   uint32_t est_timeout;
-  int res = ui.mesh->sendCommandData(*ct, ui.epochNow(), 0, _line, est_timeout);
+  // Unique timestamp: the repeater drops a command older than our last
+  // request to it (e.g. an admin-tab status request sent this second).
+  int res = ui.mesh->sendCommandData(*ct, ui.mesh->getRTCClock()->getCurrentTimeUnique(), 0, _line, est_timeout);
   if (res == MSG_SEND_FAILED) ui.toast("Send failed", C_RED);
   else {
     onCliResponse(">", _line);
@@ -590,7 +624,8 @@ bool RepeatersScreen::key(uint8_t k) {
     if (k == 0x0D) { sendLine(); return true; }
     if (k == 0x08 || k == 0x7F) {
       if (_llen > 0) { _llen--; return true; }
-      _mode = MODE_LIST;
+      _mode = _console_from_admin ? MODE_ADMIN : MODE_LIST;
+      _console_from_admin = false;
       return true;
     }
     if (k >= 32 && k < 127 && _llen < (int)sizeof(_line) - 2) {
@@ -601,6 +636,7 @@ bool RepeatersScreen::key(uint8_t k) {
   }
 
   if (_mode == MODE_SCAN) return scanKey(k);
+  if (_mode == MODE_ADMIN) return adminKey(k);
 
   // -- List --
   if (k == 's' || k == 'S') { startScan(); return true; }
@@ -611,7 +647,8 @@ bool RepeatersScreen::key(uint8_t k) {
     bool on = ui.mesh && ui.mesh->isLoggedInto(ct->id.pub_key);
     const UITask::RoomCred* e = ui.findRoomCred(ct->id.pub_key);
     if (on) {
-      openConsole();
+      if (ct->type == ADV_TYPE_REPEATER) openAdmin(TAB_STATUS);
+      else openConsole();
     } else if (e) {
       // One-tap re-login with saved cred (blank password rooms included).
       // Boot auto-login only for rooms - repeaters keep the password only.
@@ -619,11 +656,14 @@ bool RepeatersScreen::key(uint8_t k) {
       if (ui.beginRoomLogin(*ct, e->password, want_auto)) {
         ensureConsoleFor(ct->id.pub_key);
         _mode = MODE_CONSOLE;
+        _console_from_admin = false;
         _awaiting_login = true;
+        _admin_after_login = (ct->type == ADV_TYPE_REPEATER);
         onCliResponse(">", "re-login with saved password...");
         onCliResponse(">", "waiting for reply...");
         if (ui.mesh && ui.mesh->isLoggedInto(ct->id.pub_key)) {
           _awaiting_login = false;
+          _admin_after_login = false;
           onCliResponse(">", "already in session");
         }
       } else {
@@ -672,12 +712,14 @@ bool RepeatersScreen::nav(NavEvent e) {
   if (_mode == MODE_CONSOLE) {
     if (e == NAV_SELECT) { sendLine(); return true; }
     if (e == NAV_BACK) {
-      _mode = MODE_LIST;
+      _mode = _console_from_admin ? MODE_ADMIN : MODE_LIST;
+      _console_from_admin = false;
       _llen = 0;
       return true;
     }
     return false;
   }
+  if (_mode == MODE_ADMIN) return adminNav(e);
   if (_mode == MODE_SCAN) {
     switch (e) {
       case NAV_UP:     if (_hsel > 0) _hsel--; return true;
@@ -807,6 +849,7 @@ bool RepeatersScreen::onScanReply(const uint8_t* pub_key, int8_t snr_in4, int8_t
 }
 
 void RepeatersScreen::tick1s() {
+  if (_mode == MODE_ADMIN || _cli_act >= 0 || _st_tag || _nb_tag) adminTick();
   if (_mode != MODE_SCAN) return;
   // a New one may have advertised since; pick up its name
   for (int i = 0; i < _nh; i++) if (_hits[i].kind != HIT_CONTACT) nameHit(_hits[i]);
@@ -891,4 +934,688 @@ void RepeatersScreen::drawScan() {
     c.print("Only repeaters in direct range answer.");
   c.setCursor(4, SCREEN_H - 12);
   c.print("ENTER open  S scan  BACK list   SNR in dB");
+}
+
+// ---------------------------------------------------------------- repeater admin
+//
+// After logging in to a repeater, ENTER opens these tabs instead of only the
+// console:
+//   Status      the repeater's stats (the same status request the phone app
+//               sends; guests may ask too): battery, uptime, clock, noise
+//               floor, last RSSI/SNR, packets, airtime, queue.
+//   Neighbours  the repeaters it hears, strongest first, with SNR and age.
+//   Actions     common CLI commands (advert, clock sync, clock, reboot); the
+//               ones that change something need a second ENTER.
+//   Console     the console as before.
+// Requests go out only when the user asks (or on first opening a tab), never
+// on a timer, so this costs no airtime while the screen just sits there.
+
+#define AD_TAB_Y          (STATUS_H + 16)
+#define AD_TAB_H          14
+#define AD_TOP            (AD_TAB_Y + AD_TAB_H + 8)
+#define AD_ROW_H          14
+#define AD_TIMEOUT_MIN_MS 15000UL
+#define AD_TIMEOUT_MAX_MS 60000UL
+#define AD_CONFIRM_MS     6000UL      // second ENTER must come within this
+#define AD_STALE_MS       60000UL     // reopening a tab asks again after this
+#define AD_CLOCK_SET      1700000000UL
+#define NB_PAGE           10          // 10 x 11 bytes fits the repeater's reply buffer
+#define NB_TOP            (AD_TOP + 24)
+#define NB_ROW_H          14
+#define NB_VIS            10
+
+// Neighbours request (MeshCore simple_repeater): type, version 0, count,
+// offset (2 bytes), order (2 = strongest first), key prefix length, 4 random
+// bytes. Reply: total (2), count (2), then per entry: key prefix, seconds
+// since heard (4), SNR x4 (1).
+#define RPT_REQ_GET_NEIGHBOURS 0x06
+
+static const char* const TAB_NAME[] = { "Status", "Neighbours", "Actions", "Console" };
+
+struct AdminAction { const char* label; const char* cmd; const char* desc; bool confirm; };
+static const AdminAction ACTIONS[] = {
+  { "Send advert", "advert",     "it floods its advert now",    true  },
+  { "Sync clock",  "clock sync", "set its clock to ours",       true  },
+  { "Check clock", "clock",      "ask what time it has",        false },
+  { "Reboot",      "reboot",     "restart it (off air a bit)",  true  },
+  { "Console",     nullptr,      "type any command",            false },
+};
+static const int N_ACTIONS = (int)(sizeof(ACTIONS) / sizeof(ACTIONS[0]));
+#define ACT_SYNC   1
+#define ACT_REBOOT 3
+
+static uint16_t rd16(const uint8_t* p) { uint16_t v; memcpy(&v, p, 2); return v; }
+static uint32_t rd32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; }
+
+static uint32_t replyTimeout(uint32_t est) {
+  uint32_t t = est * 2;                         // there and back
+  if (t < AD_TIMEOUT_MIN_MS) t = AD_TIMEOUT_MIN_MS;
+  if (t > AD_TIMEOUT_MAX_MS) t = AD_TIMEOUT_MAX_MS;
+  return t;
+}
+
+static void fmtDur(char* out, size_t sz, uint32_t s) {
+  if (s < 60) snprintf(out, sz, "%lus", (unsigned long)s);
+  else if (s < 3600) snprintf(out, sz, "%lum", (unsigned long)(s / 60));
+  else if (s < 86400) snprintf(out, sz, "%luh %lum", (unsigned long)(s / 3600), (unsigned long)((s % 3600) / 60));
+  else snprintf(out, sz, "%lud %luh", (unsigned long)(s / 86400), (unsigned long)((s % 86400) / 3600));
+}
+
+static void fmtAgoShort(char* out, size_t sz, uint32_t s) {
+  if (s < 60) snprintf(out, sz, "%lus ago", (unsigned long)s);
+  else if (s < 3600) snprintf(out, sz, "%lum ago", (unsigned long)(s / 60));
+  else if (s < 86400) snprintf(out, sz, "%luh ago", (unsigned long)(s / 3600));
+  else snprintf(out, sz, "%lud ago", (unsigned long)(s / 86400));
+}
+
+// days since 1970-01-01 for a calendar date (proleptic Gregorian)
+static int32_t daysFromCivil(int y, int m, int d) {
+  y -= m <= 2;
+  const int era = (y >= 0 ? y : y - 399) / 400;
+  const int yoe = y - era * 400;
+  const int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  const int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + doe - 719468;
+}
+
+static int tabX(int t) {
+  int x = 6;
+  for (int i = 0; i < t; i++) x += (int)strlen(TAB_NAME[i]) * 6 + 16;
+  return x;
+}
+static int tabW(int t) { return (int)strlen(TAB_NAME[t]) * 6 + 10; }
+
+ContactInfo* RepeatersScreen::adminContact() {
+  if (!_admin_bound || !ui.mesh) return nullptr;
+  return ui.mesh->lookupContactByPubKey(_admin_prefix, 6);
+}
+
+void RepeatersScreen::openAdmin(uint8_t tab) {
+  if (_sel >= _n) return;
+  const uint8_t* p = _prefixes[_sel];
+  if (!_admin_bound || memcmp(_admin_prefix, p, 6) != 0) {
+    // another repeater: drop the last one's numbers and pending requests
+    memcpy(_admin_prefix, p, 6);
+    _admin_bound = true;
+    _st_valid = false; _st_tag = 0; _st_sent_ms = 0; _st_late = false; _st_err[0] = 0;
+    _nb_valid = false; _nb_tag = 0; _nb_sent_ms = 0; _nb_late = false; _nb_err[0] = 0;
+    _nbn = 0; _nb_total = 0; _nbsel = 0; _nbtop = 0;
+    _cli_act = -1; _act_reply[0] = 0; _asel = 0;
+    _clk_their = _clk_our = 0;
+  }
+  ensureConsoleFor(p);
+  _aconfirm = -1;
+  _console_from_admin = false;
+  _mode = MODE_ADMIN;
+  adminTab(tab);
+}
+
+void RepeatersScreen::adminTab(uint8_t tab) {
+  _aconfirm = -1;
+  if (tab == TAB_CONSOLE) {
+    // the console sends to the selected row: point it at this repeater
+    for (int i = 0; i < _n; i++)
+      if (memcmp(_prefixes[i], _admin_prefix, 6) == 0) { _sel = i; break; }
+    ensureConsoleFor(_admin_prefix);
+    _mode = MODE_CONSOLE;
+    _console_from_admin = true;
+    _llen = 0;
+    _line[0] = 0;
+    return;
+  }
+  if (tab >= TAB_COUNT) return;
+  _tab = tab;
+  // First look (or a while since the last ask): ask once. Never on a timer.
+  const uint32_t now = millis();
+  if (tab == TAB_STATUS && (!_st_tag || _st_late) &&
+      (_st_sent_ms == 0 || now - _st_sent_ms > AD_STALE_MS))
+    requestStatus();
+  if (tab == TAB_NEIGH && (!_nb_tag || _nb_late) &&
+      (_nb_sent_ms == 0 || now - _nb_sent_ms > AD_STALE_MS))
+    requestNeighbours(false);
+}
+
+void RepeatersScreen::requestStatus() {
+  if (_st_tag && !_st_late) { ui.toast("Still waiting for its reply", C_YELLOW); return; }
+  ContactInfo* ct = adminContact();
+  if (!ct) { snprintf(_st_err, sizeof(_st_err), "Repeater is not in Contacts"); return; }
+  if (!ui.allowSendToContact(*ct, true)) return;
+  uint8_t req = REQ_TYPE_GET_STATUS;
+  uint32_t est = 0;
+  uint32_t tag = ui.mesh->sendAdminRequest(*ct, &req, 1, est);
+  _st_sent_ms = millis() | 1;
+  _st_late = false;
+  if (!tag) {
+    _st_tag = 0;
+    snprintf(_st_err, sizeof(_st_err), "Not sent (radio busy) - ENTER to retry");
+    return;
+  }
+  _st_tag = tag;
+  _st_timeout_ms = replyTimeout(est);
+  _st_err[0] = 0;
+}
+
+void RepeatersScreen::requestNeighbours(bool more) {
+  if (_nb_tag && !_nb_late) { ui.toast("Still waiting for its reply", C_YELLOW); return; }
+  if (more && (!_nb_valid || _nbn >= _nb_total || _nbn >= NB_MAX)) {
+    ui.toast(_nbn >= NB_MAX ? "List is full" : "No more to load", C_FG_DIM);
+    return;
+  }
+  ContactInfo* ct = adminContact();
+  if (!ct) { snprintf(_nb_err, sizeof(_nb_err), "Repeater is not in Contacts"); return; }
+  if (!ui.allowSendToContact(*ct, true)) return;
+  const int off = more ? _nbn : 0;
+  int cnt = NB_MAX - off;
+  if (cnt > NB_PAGE) cnt = NB_PAGE;
+  uint8_t req[11];
+  req[0] = RPT_REQ_GET_NEIGHBOURS;
+  req[1] = 0;                                  // request version
+  req[2] = (uint8_t)cnt;
+  uint16_t o = (uint16_t)off;
+  memcpy(&req[3], &o, 2);
+  req[5] = 2;                                  // strongest first
+  req[6] = 6;                                  // key prefix bytes per entry
+  uint32_t rnd = esp_random();                 // keeps the packet hash unique
+  memcpy(&req[7], &rnd, 4);
+  uint32_t est = 0;
+  uint32_t tag = ui.mesh->sendAdminRequest(*ct, req, sizeof(req), est);
+  _nb_sent_ms = millis() | 1;
+  _nb_late = false;
+  if (!tag) {
+    _nb_tag = 0;
+    snprintf(_nb_err, sizeof(_nb_err), "Not sent (radio busy) - ENTER to retry");
+    return;
+  }
+  _nb_tag = tag;
+  _nb_req_off = off;
+  _nb_timeout_ms = replyTimeout(est);
+  _nb_err[0] = 0;
+}
+
+bool RepeatersScreen::onAdminReply(const uint8_t* pub_key, uint32_t tag, const uint8_t* data, uint8_t len) {
+  if (!pub_key || !_admin_bound || tag == 0 || memcmp(pub_key, _admin_prefix, 6) != 0) return false;
+  if (tag == _st_tag) { _st_tag = 0; parseStatus(data, len); return true; }
+  if (tag == _nb_tag) { _nb_tag = 0; parseNeighbours(data, len); return true; }
+  return false;
+}
+
+void RepeatersScreen::parseStatus(const uint8_t* d, uint8_t len) {
+  _st_late = false;
+  // Repeater stats layout (MeshCore simple_repeater RepeaterStats). Older
+  // firmware sends fewer fields at the end; 24 bytes is the minimum we use.
+  if (!d || len < 24) {
+    snprintf(_st_err, sizeof(_st_err), "Odd reply (%u bytes) - can't read it", (unsigned)len);
+    return;
+  }
+  RptStatus s;
+  memset(&s, 0, sizeof(s));
+  s.batt_mv = rd16(d + 0);
+  s.queue   = rd16(d + 2);
+  s.noise   = (int16_t)rd16(d + 4);
+  s.rssi    = (int16_t)rd16(d + 6);
+  s.rx      = rd32(d + 8);
+  s.tx      = rd32(d + 12);
+  s.air_tx  = rd32(d + 16);
+  s.up      = rd32(d + 20);
+  // 24..39 flood/direct counts, 40 error flags
+  if (len >= 44) { s.snr4 = (int16_t)rd16(d + 42); s.has_snr = true; }
+  if (len >= 52) { s.air_rx = rd32(d + 48); s.has_air_rx = true; }
+  if (len >= 56) { s.rx_err = rd32(d + 52); s.has_rx_err = true; }
+  _st = s;
+  _st_valid = true;
+  _st_ms = millis();
+  _st_err[0] = 0;
+}
+
+void RepeatersScreen::parseNeighbours(const uint8_t* d, uint8_t len) {
+  _nb_late = false;
+  if (!d || len < 4) {
+    snprintf(_nb_err, sizeof(_nb_err), "Odd reply (%u bytes) - can't read it", (unsigned)len);
+    return;
+  }
+  int total = (int16_t)rd16(d);
+  int cnt = (int16_t)rd16(d + 2);
+  if (total < 0) total = 0;
+  if (_nb_req_off == 0 || _nb_req_off != _nbn) { _nbn = 0; _nbsel = 0; _nbtop = 0; }
+  const int esz = 6 + 4 + 1;
+  const uint8_t* p = d + 4;
+  int left = (int)len - 4;
+  for (int i = 0; i < cnt && left >= esz && _nbn < NB_MAX; i++) {
+    Neighbour& n = _nb[_nbn++];
+    memcpy(n.prefix, p, 6);
+    n.ago = rd32(p + 6);
+    n.snr4 = (int8_t)p[10];
+    // name from Contacts, else Last heard, else the key prefix
+    ContactInfo* ct = ui.mesh ? ui.mesh->lookupContactByPubKey(n.prefix, 6) : nullptr;
+    n.name[0] = 0;
+    if (ct) {
+      StrHelper::strncpy(n.name, ct->name, sizeof(n.name));
+    } else {
+      for (int h = 0; h < ui.heardCount(); h++) {
+        const HeardEntry* e = ui.heardAt(h);
+        if (e && memcmp(e->prefix, n.prefix, 6) == 0) { StrHelper::strncpy(n.name, e->name, sizeof(n.name)); break; }
+      }
+    }
+    if (!n.name[0])
+      snprintf(n.name, sizeof(n.name), "%02x%02x%02x%02x", n.prefix[0], n.prefix[1], n.prefix[2], n.prefix[3]);
+    sanitizeAscii(n.name);
+    p += esz;
+    left -= esz;
+  }
+  _nb_total = total < _nbn ? _nbn : total;
+  _nb_valid = true;
+  _nb_ms = millis();
+  _nb_err[0] = 0;
+}
+
+void RepeatersScreen::runAction(int idx) {
+  if (idx < 0 || idx >= N_ACTIONS) return;
+  const AdminAction& a = ACTIONS[idx];
+  if (!a.cmd) { adminTab(TAB_CONSOLE); return; }
+  ContactInfo* ct = adminContact();
+  if (!ct) { ui.toast("Repeater is not in Contacts", C_RED); return; }
+  uint32_t tc = 0, oc = 0;
+  int8_t adm = -1;
+  if (ui.mesh->getLoginInfo(_admin_prefix, tc, oc, adm) && adm == 0) {
+    ui.toast("Guest login: needs the admin password", C_YELLOW);
+    return;
+  }
+  if (idx == ACT_SYNC && ui.epochNow() < AD_CLOCK_SET) {
+    ui.toast("Our clock isn't set yet (GPS / WiFi)", C_YELLOW);
+    return;
+  }
+  if (a.confirm && _aconfirm != idx) {          // first press only asks
+    _aconfirm = idx;
+    _aconfirm_ms = millis();
+    return;
+  }
+  _aconfirm = -1;
+  if (_cli_act >= 0) { ui.toast("Still waiting for the last reply", C_YELLOW); return; }
+  if (!ui.allowSendToContact(*ct, true)) return;
+  uint32_t est = 0;
+  int res = ui.mesh->sendCommandData(*ct, ui.mesh->getRTCClock()->getCurrentTimeUnique(), 0, a.cmd, est);
+  if (res == MSG_SEND_FAILED) {
+    snprintf(_act_reply, sizeof(_act_reply), "%s: not sent (radio busy)", a.label);
+    _act_col = C_RED;
+    return;
+  }
+  if (consoleIsFor(_admin_prefix)) addLine(">", a.cmd);
+  ui.termLog(C_TERM_TX, "[cmd->%s] %s", ct->name, a.cmd);
+  if (idx == ACT_REBOOT) {                      // it restarts before it can answer
+    _cli_act = -1;
+    snprintf(_act_reply, sizeof(_act_reply), "Reboot sent. It won't reply; log in again in a minute.");
+    _act_col = C_YELLOW;
+    return;
+  }
+  _cli_act = idx;
+  _cli_sent_ms = millis();
+  _cli_timeout_ms = replyTimeout(est);
+  snprintf(_act_reply, sizeof(_act_reply), "%s: sent, waiting for reply...", a.label);
+  _act_col = C_FG_DIM;
+}
+
+// A console reply from the admin repeater: show it on the Actions tab, and
+// read the time out of "clock" / "clock sync" replies for the Status tab.
+void RepeatersScreen::adminCliLine(const char* text) {
+  if (!text || !text[0] || strncmp(text, "LOGIN", 5) == 0) return;   // UITask's own login lines
+  char t[72];
+  StrHelper::strncpy(t, text, sizeof(t));
+  for (char* q = t; *q; q++) if (*q == '\n' || *q == '\r') *q = ' ';
+  const char* label = (_cli_act >= 0 && _cli_act < N_ACTIONS) ? ACTIONS[_cli_act].label : "Reply";
+  snprintf(_act_reply, sizeof(_act_reply), "%s: %s", label, t);
+  if (strncmp(t, "OK", 2) == 0) _act_col = C_GREEN;
+  else if (strstr(t, "ERR") || strstr(t, "Err") || strstr(t, "rror")) _act_col = C_RED;
+  else _act_col = C_FG;
+  // "HH:MM - d/m/yyyy UTC" or "OK - clock set: HH:MM - d/m/yyyy UTC"
+  const char* p = strstr(t, "set: ");
+  p = p ? p + 5 : t;
+  int h, m, d, mo, y;
+  if (sscanf(p, "%d:%d - %d/%d/%d", &h, &m, &d, &mo, &y) == 5 &&
+      y >= 2000 && y < 2100 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31 &&
+      h >= 0 && h < 24 && m >= 0 && m < 60) {
+    _clk_their = (uint32_t)((int64_t)daysFromCivil(y, mo, d) * 86400 + h * 3600 + m * 60);
+    _clk_our = ui.epochNow();
+  }
+  _cli_act = -1;
+}
+
+void RepeatersScreen::adminTick() {
+  const uint32_t now = millis();
+  // Timed out: say so, but keep the tag so a late reply still lands
+  if (_st_tag && !_st_late && now - _st_sent_ms >= _st_timeout_ms) {
+    _st_late = true;
+    snprintf(_st_err, sizeof(_st_err), "No reply after %lu s - ENTER to retry",
+             (unsigned long)(_st_timeout_ms / 1000));
+  }
+  if (_nb_tag && !_nb_late && now - _nb_sent_ms >= _nb_timeout_ms) {
+    _nb_late = true;
+    snprintf(_nb_err, sizeof(_nb_err), "No reply after %lu s - ENTER to retry",
+             (unsigned long)(_nb_timeout_ms / 1000));
+  }
+  if (_cli_act >= 0 && now - _cli_sent_ms >= _cli_timeout_ms) {
+    snprintf(_act_reply, sizeof(_act_reply), "%s: no reply after %lu s",
+             ACTIONS[_cli_act].label, (unsigned long)(_cli_timeout_ms / 1000));
+    _act_col = C_RED;
+    _cli_act = -1;
+  }
+  if (_aconfirm >= 0 && now - _aconfirm_ms > AD_CONFIRM_MS) _aconfirm = -1;
+  if (_mode == MODE_ADMIN) ui.requestDraw();    // countdowns, "updated N ago"
+}
+
+bool RepeatersScreen::adminKey(uint8_t k) {
+  if (k == 0x0D || k == ' ') return adminNav(NAV_SELECT);
+  if (k == 0x08 || k == 0x7F || k == 0x1B || k == '`') { _aconfirm = -1; _mode = MODE_LIST; return true; }
+  if (k == 0x09) { adminTab((uint8_t)((_tab + 1) % TAB_CONSOLE)); return true; }
+  if (k == 'r' || k == 'R') {
+    if (_tab == TAB_NEIGH) requestNeighbours(false);
+    else { _tab = TAB_STATUS; _aconfirm = -1; requestStatus(); }
+    return true;
+  }
+  if (k == 'c' || k == 'C') { adminTab(TAB_CONSOLE); return true; }
+  if ((k == 'm' || k == 'M') && _tab == TAB_NEIGH) { requestNeighbours(true); return true; }
+  return false;   // i/k/j/l still work as arrows via the global fallback
+}
+
+bool RepeatersScreen::adminNav(NavEvent e) {
+  switch (e) {
+    case NAV_LEFT:
+      if (_tab > 0) adminTab((uint8_t)(_tab - 1));
+      return true;
+    case NAV_RIGHT:
+      adminTab((uint8_t)(_tab + 1));              // past Actions = console
+      return true;
+    case NAV_UP:
+      if (_tab == TAB_NEIGH && _nbsel > 0) _nbsel--;
+      if (_tab == TAB_ACTIONS && _asel > 0) { _asel--; _aconfirm = -1; }
+      return true;
+    case NAV_DOWN:
+      if (_tab == TAB_NEIGH) {
+        if (_nbsel < _nbn - 1) _nbsel++;
+        else if (_nb_valid && _nbn < _nb_total && _nbn < NB_MAX && !_nb_tag)
+          requestNeighbours(true);                // scrolled past the end: load more
+      }
+      if (_tab == TAB_ACTIONS && _asel < N_ACTIONS - 1) { _asel++; _aconfirm = -1; }
+      return true;
+    case NAV_SELECT:
+      if (_tab == TAB_STATUS) requestStatus();
+      else if (_tab == TAB_NEIGH) requestNeighbours(false);
+      else if (_tab == TAB_ACTIONS) runAction(_asel);
+      return true;
+    case NAV_BACK:
+      _aconfirm = -1;
+      _mode = MODE_LIST;
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool RepeatersScreen::touch(const TouchEvent& e) {
+  // Admin tabs can be tapped; everything else keeps the default (swipe = back)
+  if (_mode != MODE_ADMIN || e.kind != TouchEvent::TAP) return false;
+  if (e.y < AD_TAB_Y - 4 || e.y > AD_TAB_Y + AD_TAB_H + 4) return false;
+  for (int i = 0; i < TAB_COUNT; i++) {
+    if (e.x >= tabX(i) && e.x < tabX(i) + tabW(i)) { adminTab((uint8_t)i); return true; }
+  }
+  return false;
+}
+
+static void statRow(GFXcanvas16& c, int y, const char* label, const char* val, uint16_t col) {
+  c.setTextColor(C_FG_DIM);
+  c.setCursor(10, y);
+  c.print(label);
+  c.setTextColor(col);
+  c.setCursor(120, y);
+  c.print(val);
+  c.drawFastHLine(8, y + 10, SCREEN_W - 16, C_BG_ALT);
+}
+
+// Print text in lines of up to max_chars, breaking at spaces; returns next y.
+static int printWrapped(GFXcanvas16& c, int x, int y, const char* s, int max_chars, int max_lines) {
+  char buf[64];
+  if (max_chars > (int)sizeof(buf) - 1) max_chars = (int)sizeof(buf) - 1;
+  for (int line = 0; line < max_lines && *s; line++) {
+    int n = (int)strlen(s);
+    int take = n;
+    if (n > max_chars) {
+      take = max_chars;
+      for (int i = max_chars; i > max_chars / 2; i--) if (s[i] == ' ') { take = i; break; }
+    }
+    memcpy(buf, s, take);
+    buf[take] = 0;
+    c.setCursor(x, y);
+    c.print(buf);
+    y += 12;
+    s += take;
+    while (*s == ' ') s++;
+  }
+  return y;
+}
+
+void RepeatersScreen::drawAdmin() {
+  GFXcanvas16& c = ui.cv();
+  ContactInfo* ct = adminContact();
+  char name[24];
+  ellipsize(name, sizeof(name), ct ? ct->name : "Repeater");
+  ui.drawStatusBar(name);
+  const uint32_t now = millis();
+
+  // who we are there, and how we reach it
+  uint32_t lt = 0, lo = 0;
+  int8_t adm = -1;
+  const bool have_login = ui.mesh && ui.mesh->getLoginInfo(_admin_prefix, lt, lo, adm);
+  const bool in = ct && ui.mesh && (ui.mesh->isLoggedInto(ct->id.pub_key) || ui.roomSessionOk(ct->id.pub_key));
+  char path[20] = "";
+  if (ct) {
+    if (ct->out_path_len == OUT_PATH_UNKNOWN) snprintf(path, sizeof(path), "no path yet");
+    else if ((ct->out_path_len & 63) == 0) snprintf(path, sizeof(path), "direct");
+    else snprintf(path, sizeof(path), "%d hop%s", ct->out_path_len & 63, (ct->out_path_len & 63) == 1 ? "" : "s");
+  }
+  char sub[60];
+  if (!in) {
+    snprintf(sub, sizeof(sub), "Not logged in - BACK, then ENTER to log in");
+    c.setTextColor(C_YELLOW);
+  } else {
+    const char* role = !have_login || adm < 0 ? "Logged in" : (adm ? "Logged in as admin" : "Guest (read only)");
+    snprintf(sub, sizeof(sub), "%s - %s", role, path);
+    c.setTextColor(adm == 0 && have_login ? C_YELLOW : C_GREEN);
+  }
+  c.setCursor(6, STATUS_H + 4);
+  c.print(sub);
+
+  // tabs
+  for (int i = 0; i < TAB_COUNT; i++) {
+    const int x = tabX(i), w = tabW(i);
+    if (i == _tab) {
+      c.fillRoundRect(x, AD_TAB_Y, w, AD_TAB_H, 4, C_ACCENT_DK);
+      c.drawRoundRect(x, AD_TAB_Y, w, AD_TAB_H, 4, C_ACCENT);
+      c.setTextColor(C_FG);
+    } else {
+      c.setTextColor(C_FG_DIM);
+    }
+    c.setCursor(x + 5, AD_TAB_Y + 3);
+    c.print(TAB_NAME[i]);
+  }
+
+  char v[48];
+  c.setTextColor(C_FG_FAINT);
+
+  // -- Status --------------------------------------------------
+  if (_tab == TAB_STATUS) {
+    const RptStatus& s = _st;
+    const bool ok = _st_valid;
+    int y = AD_TOP;
+    uint16_t col = C_FG_FAINT;
+    if (ok && s.batt_mv) {
+      snprintf(v, sizeof(v), "%u.%02u V", (unsigned)(s.batt_mv / 1000), (unsigned)((s.batt_mv % 1000) / 10));
+      col = s.batt_mv >= 3800 ? C_GREEN : s.batt_mv >= 3500 ? C_YELLOW : C_RED;
+    } else snprintf(v, sizeof(v), "-");
+    statRow(c, y, "Battery", v, col); y += AD_ROW_H;
+
+    if (ok) fmtDur(v, sizeof(v), s.up); else snprintf(v, sizeof(v), "-");
+    statRow(c, y, "Uptime", v, ok ? C_FG : C_FG_FAINT); y += AD_ROW_H;
+
+    // Clock: newest of the login reply (to the second) and a "clock" reply
+    // (to the minute), compared with ours when it arrived
+    {
+      uint32_t their = 0, our = 0, tol = 60;
+      if (have_login) { their = lt; our = lo; }
+      if (_clk_our && _clk_our >= our) { their = _clk_their; our = _clk_our; tol = 120; }
+      col = C_FG_FAINT;
+      if (!our) snprintf(v, sizeof(v), "unknown (Actions: Check clock)");
+      else if (our < AD_CLOCK_SET) snprintf(v, sizeof(v), "ours isn't set (GPS / WiFi)");
+      else {
+        const int64_t diff = (int64_t)their - (int64_t)our;
+        const uint32_t ad = (uint32_t)(diff < 0 ? -diff : diff);
+        if (ad <= tol) { snprintf(v, sizeof(v), "in step with ours"); col = C_GREEN; }
+        else {
+          char dur[16];
+          fmtDur(dur, sizeof(dur), ad);
+          snprintf(v, sizeof(v), "%s %s ours", dur, diff < 0 ? "behind" : "ahead of");
+          col = ad > 86400 ? C_RED : C_YELLOW;
+        }
+      }
+      statRow(c, y, "Clock", v, col); y += AD_ROW_H;
+    }
+
+    if (ok) snprintf(v, sizeof(v), "%d dBm", (int)s.noise); else snprintf(v, sizeof(v), "-");
+    statRow(c, y, "Noise floor", v, ok ? C_FG : C_FG_FAINT); y += AD_ROW_H;
+
+    if (ok && s.has_snr) {
+      const int t = s.snr4 * 10 / 4;            // tenths of a dB
+      snprintf(v, sizeof(v), "%d dBm / %c%d.%d dB", (int)s.rssi, t < 0 ? '-' : '+', abs(t) / 10, abs(t) % 10);
+    } else if (ok) snprintf(v, sizeof(v), "%d dBm", (int)s.rssi);
+    else snprintf(v, sizeof(v), "-");
+    statRow(c, y, "Last RSSI / SNR", v, ok ? C_FG : C_FG_FAINT); y += AD_ROW_H;
+
+    if (ok) snprintf(v, sizeof(v), "%lu / %lu", (unsigned long)s.rx, (unsigned long)s.tx);
+    else snprintf(v, sizeof(v), "-");
+    statRow(c, y, "Packets rx / tx", v, ok ? C_FG : C_FG_FAINT); y += AD_ROW_H;
+
+    if (ok && s.up) {
+      const uint32_t tx10 = (uint32_t)((uint64_t)s.air_tx * 1000 / s.up);
+      if (s.has_air_rx) {
+        const uint32_t rx10 = (uint32_t)((uint64_t)s.air_rx * 1000 / s.up);
+        snprintf(v, sizeof(v), "tx %lu.%lu%%  rx %lu.%lu%%", (unsigned long)(tx10 / 10), (unsigned long)(tx10 % 10),
+                 (unsigned long)(rx10 / 10), (unsigned long)(rx10 % 10));
+      } else {
+        snprintf(v, sizeof(v), "tx %lu.%lu%%", (unsigned long)(tx10 / 10), (unsigned long)(tx10 % 10));
+      }
+    } else snprintf(v, sizeof(v), "-");
+    statRow(c, y, "Airtime", v, ok ? C_FG : C_FG_FAINT); y += AD_ROW_H;
+
+    if (ok && s.has_rx_err) snprintf(v, sizeof(v), "%u  (rx errors %lu)", (unsigned)s.queue, (unsigned long)s.rx_err);
+    else if (ok) snprintf(v, sizeof(v), "%u", (unsigned)s.queue);
+    else snprintf(v, sizeof(v), "-");
+    statRow(c, y, "Queue", v, ok ? C_FG : C_FG_FAINT); y += AD_ROW_H;
+
+    y += 4;
+    c.setCursor(10, y);
+    if (_st_tag && !_st_late) {
+      c.setTextColor(C_CYAN);
+      c.printf("Asking the repeater... %lus", (unsigned long)((now - _st_sent_ms) / 1000));
+    } else if (_st_err[0]) {
+      c.setTextColor(C_RED);
+      c.print(_st_err);
+      if (_st_late) {
+        c.setTextColor(C_FG_FAINT);
+        c.setCursor(10, y + 12);
+        c.print("Out of range, or log in again from the list");
+      }
+    } else if (ok) {
+      char dur[16];
+      fmtDur(dur, sizeof(dur), (now - _st_ms) / 1000);
+      c.setTextColor(C_FG_FAINT);
+      c.printf("Updated %s ago", dur);
+    }
+    c.setTextColor(C_FG_FAINT);
+    c.setCursor(4, SCREEN_H - 12);
+    c.print("ENTER refresh  <> tabs  C console  BACK list");
+    return;
+  }
+
+  // -- Neighbours ----------------------------------------------
+  if (_tab == TAB_NEIGH) {
+    c.setCursor(10, AD_TOP);
+    if (_nb_tag && !_nb_late) {
+      c.setTextColor(C_CYAN);
+      c.printf("Asking the repeater... %lus", (unsigned long)((now - _nb_sent_ms) / 1000));
+    } else if (_nb_err[0]) {
+      c.setTextColor(C_RED);
+      c.print(_nb_err);
+    } else if (_nb_valid && _nb_total == 0) {
+      c.setTextColor(C_FG_DIM);
+      c.print("It hears no other repeaters yet");
+    } else if (_nb_valid) {
+      c.setTextColor(C_FG_DIM);
+      if (_nbn < _nb_total && _nbn < NB_MAX)
+        c.printf("Hears %d, showing %d - scroll down for more", _nb_total, _nbn);
+      else
+        c.printf("Hears %d repeater%s, strongest first", _nb_total, _nb_total == 1 ? "" : "s");
+    }
+    if (_nbn > 0) {
+      c.setTextColor(C_FG_FAINT);
+      c.setCursor(10, AD_TOP + 12);
+      c.print("REPEATER");
+      c.setCursor(190, AD_TOP + 12);
+      c.print("SNR");
+      c.setCursor(262, AD_TOP + 12);
+      c.print("HEARD");
+    }
+    if (_nbsel >= _nbn) _nbsel = _nbn ? _nbn - 1 : 0;
+    if (_nbsel < _nbtop) _nbtop = _nbsel;
+    if (_nbsel >= _nbtop + NB_VIS) _nbtop = _nbsel - NB_VIS + 1;
+    for (int i = _nbtop; i < _nbn && i < _nbtop + NB_VIS; i++) {
+      const Neighbour& n = _nb[i];
+      const int y = NB_TOP + (i - _nbtop) * NB_ROW_H;
+      const bool sel = i == _nbsel;
+      if (sel) c.fillRoundRect(2, y - 3, SCREEN_W - 4, NB_ROW_H, 3, C_BG_RAISED);
+      char nm[29];
+      ellipsize(nm, sizeof(nm), n.name);
+      c.setTextColor(sel ? C_FG : C_FG_DIM);
+      c.setCursor(10, y);
+      c.print(nm);
+      drawSnr(c, 190, y - 2, n.snr4);
+      fmtAgoShort(v, sizeof(v), n.ago);
+      c.setTextColor(C_FG_DIM);
+      c.setCursor(262, y);
+      c.print(v);
+    }
+    c.setTextColor(C_FG_FAINT);
+    c.setCursor(4, SCREEN_H - 12);
+    c.print("ENTER refresh  M more  <> tabs  BACK list");
+    return;
+  }
+
+  // -- Actions -------------------------------------------------
+  const bool guest = have_login && adm == 0;
+  for (int i = 0; i < N_ACTIONS; i++) {
+    const AdminAction& a = ACTIONS[i];
+    const int y = AD_TOP + i * 18;
+    const bool sel = i == _asel;
+    if (sel) c.fillRoundRect(2, y - 4, SCREEN_W - 4, 16, 4, C_BG_RAISED);
+    c.setTextColor(guest && a.cmd ? C_FG_FAINT : (i == ACT_REBOOT ? C_RED : (sel ? C_FG : C_FG_DIM)));
+    c.setCursor(10, y);
+    c.print(a.label);
+    c.setCursor(100, y);
+    if (_aconfirm == i) {
+      c.setTextColor(C_YELLOW);
+      c.print("press ENTER again to confirm");
+    } else {
+      c.setTextColor(C_FG_FAINT);
+      c.print(guest && a.cmd ? "needs admin login" : a.desc);
+    }
+  }
+  int y = AD_TOP + N_ACTIONS * 18 + 6;
+  if (_act_reply[0]) {
+    c.setTextColor(C_FG_FAINT);
+    c.setCursor(6, y);
+    c.print("Last reply");
+    c.setTextColor(_act_col ? _act_col : C_FG);
+    printWrapped(c, 6, y + 12, _act_reply, (SCREEN_W - 12) / 6, 3);
+  }
+  c.setTextColor(C_FG_FAINT);
+  c.setCursor(4, SCREEN_H - 12);
+  c.print(_aconfirm >= 0 ? "ENTER confirm  UP/DOWN cancel  BACK list"
+                         : "ENTER run  <> tabs  C console  BACK list");
 }
