@@ -27,8 +27,11 @@ static const char* CH_ACTIONS[] = {
   "Show key",
   "Share key (QR)",
   "Remove",
+  "Mute",            // label becomes "Unmute" when muted (#6)
 };
+#define CH_ACT_MUTE 6     // index of "Mute" above
 #define N_CH_ACTIONS ((int)(sizeof(CH_ACTIONS) / sizeof(CH_ACTIONS[0])))
+static_assert(CH_ACT_MUTE == N_CH_ACTIONS - 1, "Mute must stay the last channel action");
 
 void ChannelsScreen::refreshCount() {
   _n = ui.channelCount();
@@ -242,6 +245,11 @@ void ChannelsScreen::draw() {
         ellipsize(line, sizeof(line), nm);
         c.print(line);
       }
+      if (mi >= 0 && ui.channelMuted(mi)) {   // #6: quiet channel marker
+        c.setTextColor(C_FG_DIM);
+        c.setCursor(SCREEN_W - 8 - 13 * 6, y + 5);
+        c.print("muted");
+      }
       if (is_pub) {
         c.setTextColor(C_FG_FAINT);
         c.setCursor(SCREEN_W - 8 - 6 * 6, y + 5);
@@ -274,7 +282,7 @@ void ChannelsScreen::draw() {
       if (on) c.fillRoundRect(mx + 3, my + 5 + i * 16, mw - 6, 15, 3, C_BG_ALT);
       c.setTextColor(on ? C_ACCENT : C_FG_DIM);
       c.setCursor(mx + 12, my + 8 + i * 16);
-      c.print(CH_ACTIONS[i]);
+      c.print(i == CH_ACT_MUTE && ui.channelMuted(_edit_slot) ? "Unmute" : CH_ACTIONS[i]);
     }
   }
 
@@ -359,6 +367,9 @@ void ChannelsScreen::runAction(int which) {
       _mode = CONFIRM_DEL;
       break;
     }
+    case CH_ACT_MUTE:  // Mute / Unmute: no sound or popup, still stored + readable
+      ui.setChannelMuted(mi, !ui.channelMuted(mi));
+      break;
   }
 }
 

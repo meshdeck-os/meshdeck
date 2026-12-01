@@ -9,17 +9,18 @@
 #define VISIBLE ((SCREEN_H - LIST_TOP) / ROW_H)
 #ifdef MESHDECK_BETA
 static const char* ACTIONS[] = {
-  "Message", "Call...", "Show path", "Trace route", "Reset path", "Share (0-hop)", "Remove"
+  "Message", "Call...", "Show path", "Trace route", "Reset path", "Share (0-hop)", "Remove", "Block"
 };
-// indices: 0 Message, 1 Call, 2 Show path, 3 Trace, 4 Reset, 5 Share, 6 Remove
+// indices: 0 Message, 1 Call, 2 Show path, 3 Trace, 4 Reset, 5 Share, 6 Remove, 7 Block
 #else
 // No Call... on stable - voice is beta-only
 static const char* ACTIONS[] = {
-  "Message", "Show path", "Trace route", "Reset path", "Share (0-hop)", "Remove"
+  "Message", "Show path", "Trace route", "Reset path", "Share (0-hop)", "Remove", "Block"
 };
-// indices: 0 Message, 1 Show path, 2 Trace, 3 Reset, 4 Share, 5 Remove
+// indices: 0 Message, 1 Show path, 2 Trace, 3 Reset, 4 Share, 5 Remove, 6 Block
 #endif
 #define N_ACTIONS ((int)(sizeof(ACTIONS) / sizeof(ACTIONS[0])))
+#define ACT_BLOCK (N_ACTIONS - 1)   // last entry; "Unblock" when blocked (#6)
 
 
 
@@ -176,6 +177,12 @@ void ContactsScreen::draw() {
     c.setCursor(24, y + 13);
     c.print(info);
 
+    if (ui.contactBlocked(ct.id.pub_key)) {   // #6
+      c.setTextColor(C_RED);
+      c.setCursor(SCREEN_W - 20 - 8 * 6, y + 8);
+      c.print("blocked");
+    }
+
     if (ct.gps_lat || ct.gps_lon) {
       c.setTextColor(C_GREEN);
       c.setCursor(SCREEN_W - 20, y + 8);
@@ -193,12 +200,19 @@ void ContactsScreen::draw() {
   if (_menu >= 0) {
     int mw = 130, mh = N_ACTIONS * 18 + 10;
     int mx = SCREEN_W - mw - 14, my = 60;
+    if (my + mh > SCREEN_H - 4) my = SCREEN_H - 4 - mh;
+    bool sel_blocked = false;
+    {
+      ContactInfo sc;
+      int ri = realIndex(_sel);
+      if (ri >= 0 && ui.mesh->getContactByIdx(ri, sc)) sel_blocked = ui.contactBlocked(sc.id.pub_key);
+    }
     c.fillRoundRect(mx, my, mw, mh, 8, C_BG_RAISED);
     c.drawRoundRect(mx, my, mw, mh, 8, C_ACCENT);
     for (int i = 0; i < N_ACTIONS; ++i) {
       c.setTextColor(i == _menu ? C_ACCENT : C_FG_DIM);
       c.setCursor(mx + 12, my + 8 + i * 18);
-      c.print(ACTIONS[i]);
+      c.print(i == ACT_BLOCK && sel_blocked ? "Unblock" : ACTIONS[i]);
     }
   }
 }
@@ -209,6 +223,11 @@ void ContactsScreen::action(int which) {
   ContactInfo ct;
   if (!ui.mesh->getContactByIdx(ri, ct)) return;
   _menu = -1;
+
+  if (which == ACT_BLOCK) {   // Block / Unblock (#6): hide DMs + channel lines
+    ui.setContactBlocked(ct, !ui.contactBlocked(ct.id.pub_key));
+    return;
+  }
 
   // Indices match ACTIONS[] (Call... only when MESHDECK_BETA)
   switch (which) {
