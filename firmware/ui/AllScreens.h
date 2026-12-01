@@ -511,7 +511,7 @@ private:
   // Type-to-filter (same idea as Contacts)
   char _filter[20] = {0};
   int  _flen = 0;
-  static constexpr int FMAP_MAX = 48;  // SI_COUNT fits with headroom
+  static constexpr int FMAP_MAX = 64;  // SI_COUNT fits with headroom
   int  _fmap[FMAP_MAX];
   int  _fn = 0;
 
@@ -848,6 +848,58 @@ private:
   int  _col = 0;               // tile column to return to from the sliders
   int  _drag = -1;             // slider being dragged by touch, -1 = none
   uint32_t _save_at = 0;       // millis() when a pending slider change gets saved, 0 = none
+};
+
+// ---------------------------------------------------------------- SD backup / restore (#8)
+
+class BackupScreen : public Screen {
+public:
+  // restore=false: "Back up to SD card"; restore=true: "Restore from SD card"
+  BackupScreen(UITask& u, bool restore) : Screen(u), _restore(restore) {}
+  void enter() override;
+  void draw() override;
+  bool key(uint8_t c) override;
+  bool nav(NavEvent e) override;
+  bool touch(const TouchEvent& e) override;
+  static constexpr int MAX_BK = 20;      // backups listed (the newest ones)
+  static constexpr int MAX_FILES = 6;    // files in one backup
+private:
+  enum Mode : uint8_t { ASK, DONE, LIST, DETAIL, CONFIRM1, CONFIRM2 };
+  enum FileSt : uint8_t { FS_OK = 0, FS_MISSING, FS_SIZE, FS_CRC };
+  struct Entry { char dir[20]; char date[24]; char node[33]; bool complete; };
+  struct FileChk { int8_t item; uint8_t st; uint32_t size, crc; };
+  static constexpr int RES_MAX = MAX_FILES;
+  static constexpr uint32_t CONFIRM_GAP_MS = 600;   // ignore a confirm this soon after the last step
+
+  const char* doBackup();
+  const char* doRestore();
+  void loadList();
+  void openDetail(int idx);
+  void activate();
+  bool cancel();
+  void busy(const char* msg);
+  void addRes(const char* fmt, ...);
+  void drawButtons(const char* ok, uint16_t ok_col);
+  void hint(const char* h);
+
+  const bool _restore;
+  Mode _mode = ASK;
+  int  _btn = 0;                         // 0 = action button, 1 = Cancel
+  uint32_t _shown_ms = 0;                // when the current step appeared
+  char _err[48] = "";
+  // backup result
+  char _folder[20] = "";
+  char _res[RES_MAX][40];
+  int  _nres = 0;
+  // restore list + the backup being looked at
+  Entry _e[MAX_BK];
+  int  _n = 0, _sel = 0, _top = 0, _cur = -1;
+  const char* _list_msg = nullptr;
+  FileChk _f[MAX_FILES];
+  int  _nfiles = 0;
+  bool _ok = false;                      // every file checks out: restore allowed
+  char _ver[24] = "";
+  char _pk[17] = "";
 };
 
 // ---------------------------------------------------------------- WiFi (join a network)
