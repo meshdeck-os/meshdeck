@@ -21,6 +21,7 @@
  */
 #include "GpsPower.h"
 #include "UITask.h"
+#include "CoverageLog.h"
 #include "../MyMesh.h"
 #include <string.h>
 
@@ -151,7 +152,16 @@ static void goSleep(UITask& ui, LocationProvider* loc, uint32_t now) {
 }
 
 void gpsPowerTick(UITask& ui) {
-  bool want = gpsCycleMode(ui.prefs) && gpsDetected();
+  // A trail being recorded or the coverage log needs a live fix all the time,
+  // so the power-save cycle pauses (module kept awake) while either is on.
+  static bool s_held = false;
+  const bool hold = ui.trails.recording() || CovLog::enabled();
+  if (hold != s_held && gpsCycleMode(ui.prefs)) {
+    ui.termLog(C_TERM_SYS, hold ? "gps: power save paused (trail / coverage log on)"
+                                : "gps: power save resumed");
+  }
+  s_held = hold;
+  bool want = gpsCycleMode(ui.prefs) && gpsDetected() && !hold;
   LocationProvider* loc = ::sensors.getLocationProvider();
   if (!want || !loc) {
     // leaving interval mode: hand the module back awake, so "on" and "off"
