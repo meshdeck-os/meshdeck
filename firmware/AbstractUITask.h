@@ -96,6 +96,9 @@ public:
   virtual void onTelemetryResponse(const ContactInfo& from, const uint8_t* lpp, uint8_t len) {}
   // a send timed out with no ACK
   virtual void onSendTimeout() {}
+  // a flood text packet heard while one of ours is recent: hash is its packet
+  // hash, path the repeaters it passed (last = the one we heard it from)
+  virtual void onOwnFloodEcho(const uint8_t* hash, uint8_t path_len, const uint8_t* path) {}
   // free-form log line for the terminal screen (also mirrored to USB serial)
   virtual void logF(const char* fmt, ...) {}
 };

@@ -349,6 +349,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
 
   store.begin();
   mutes.load();
+  dtrack.bind(&store);
   loadRoomCreds();
   // Auto-login saved rooms a few seconds after boot (mesh + paths settle)
   if (_room_cred_n > 0) _auto_login_at = millis() + 8000;
@@ -1454,7 +1455,15 @@ void UITask::onChannelMsg(uint8_t channel_idx, const char* channel_name, const c
 }
 
 void UITask::onAckDelivered(uint32_t ack, const ContactInfo* contact, uint32_t trip_ms) {
-  if (store.markDelivered(ack)) {
+  DTEntry* e = dtrack.findAck(ack);
+  bool hit = store.markDelivered(ack);
+  if (!hit && e && !(e->m->flags & MF_DELIVERED)) {   // ACK of an earlier attempt
+    e->m->flags = (e->m->flags | MF_DELIVERED) & ~MF_FAILED;
+    store.save();
+    hit = true;
+  }
+  if (hit) {
+    if (e && !e->trip_ms) e->trip_ms = trip_ms ? trip_ms : 1;
     termLog(C_TERM_SYS, "delivered (%u ms)", trip_ms);
     _dirty = true;
   }
@@ -1582,8 +1591,22 @@ void UITask::onTraceResult(uint32_t tag, uint8_t path_len, const uint8_t* path_h
   }
 }
 
+// MeshCore's own (single) send timer fired. Tracked DMs run their own timer,
+// so this only fails the newest waiting message when it isn't one of those.
 void UITask::onSendTimeout() {
-  store.markTimedOut();
+  DeckMsg* best = nullptr;
+  for (int i = 0; i < store.numThreads(); i++) {
+    DeckThread* t = store.thread(i);
+    for (int j = 0; t && j < t->count; j++) {
+      DeckMsg* m = store.msgAt(t, j);
+      if (m && (m->flags & MF_OUT) && !(m->flags & (MF_DELIVERED | MF_FAILED)) && m->ack != 0)
+        if (!best || m->ts >= best->ts) best = m;
+    }
+  }
+  if (best && !dtrack.find(best)) {
+    best->flags |= MF_FAILED;
+    store.save();
+  }
   termLog(C_TERM_ERR, "send timeout (no ack)");
   _dirty = true;
 }
@@ -1670,7 +1693,9 @@ bool UITask::sendDM(const uint8_t* pub_prefix, const char* text) {
   if (!c) { toast("Contact not found", C_RED); return false; }
   if (!allowSendToContact(*c, true)) return false;
   uint32_t expected_ack = 0, est_timeout = 0;
-  int res = mesh->sendMessage(*c, epochNow(), 0, text, expected_ack, est_timeout);
+  const uint32_t now = epochNow();
+  mesh->takeOwnTextFlood(nullptr);                 // drop any stale hash before this send
+  int res = mesh->sendMessage(*c, now, 0, text, expected_ack, est_timeout);
   if (res == MSG_SEND_FAILED) {
     toast("Send failed", C_RED);
     hw.chimeError();
@@ -1680,9 +1705,10 @@ bool UITask::sendDM(const uint8_t* pub_prefix, const char* text) {
   char me[MD_SENDER_LEN];
   StrHelper::strncpy(me, prefs->node_name, sizeof(me));
   sanitizeAscii(me);
+  const uint8_t route = res == MSG_SEND_SENT_FLOOD ? 0xFF : c->out_path_len;
   DeckThread* t = store.forContact(c->id.pub_key, c->name);
-  if (t) store.addMsg(t, me, text, epochNow(), MF_OUT,
-                      0, res == MSG_SEND_SENT_FLOOD ? 0xFF : c->out_path_len, expected_ack);
+  DeckMsg* m = t ? store.addMsg(t, me, text, now, MF_OUT, 0, route, expected_ack) : nullptr;
+  if (m) trackSent(t, m, now, expected_ack, est_timeout, route);
   termLog(C_TERM_TX, "[DM->%s] %s", c->name, text);
   return true;
 }
@@ -1690,6 +1716,7 @@ bool UITask::sendDM(const uint8_t* pub_prefix, const char* text) {
 bool UITask::sendChannel(uint8_t channel_idx, const char* text) {
   ChannelDetails ch;
   if (!mesh->getChannel(channel_idx, ch)) { toast("No such channel", C_RED); return false; }
+  mesh->takeOwnTextFlood(nullptr);                 // drop any stale hash before this send
   if (!mesh->sendGroupMessage(epochNow(), ch.channel, prefs->node_name, text, strlen(text))) {
     toast("Send failed", C_RED);
     hw.chimeError();
@@ -1699,7 +1726,8 @@ bool UITask::sendChannel(uint8_t channel_idx, const char* text) {
   StrHelper::strncpy(me, prefs->node_name, sizeof(me));
   sanitizeAscii(me);
   DeckThread* t = store.forChannel(channel_idx, ch.name);
-  if (t) store.addMsg(t, me, text, epochNow(), MF_OUT | MF_DELIVERED, 0, 0, 0);
+  DeckMsg* m = t ? store.addMsg(t, me, text, epochNow(), MF_OUT | MF_DELIVERED, 0, 0, 0) : nullptr;
+  if (m) trackSent(t, m, m->ts, 0, 0, 0xFF);      // no ACK on channels: just "heard xN"
   termLog(C_TERM_TX, "[#%s] %s: %s", ch.name, prefs->node_name, text);
   return true;
 }
@@ -2286,6 +2314,7 @@ void UITask::loop() {
     // trail recording runs whatever is on screen (and with the screen off)
     if (trails.tick(*this) && (_cur == SCR_MAP || _cur == SCR_NEWMAPS) && hw.isDisplayOn())
       _dirty = true;                     // the map's trail banner changed
+    deliveryTick();                        // per-DM ACK timers
     _screens[_cur]->tick1s();
 #ifdef MESHDECK_BETA
     // Ring timeout / Codec2 finish while user is on another screen (incoming)

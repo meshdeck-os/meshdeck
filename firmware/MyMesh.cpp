@@ -508,7 +508,36 @@ void MyMesh::queueMessage(const ContactInfo &from, uint8_t txt_type, mesh::Packe
 bool MyMesh::filterRecvFloodPacket(mesh::Packet* packet) {
   // REVISIT: try to determine which Region (from transport_codes[1]) that Sender is indicating for replies/responses
   //    if unknown, fallback to finding Region from transport_codes[0], the 'scope' used by Sender
+
+  // MeshDeck: "heard xN" in chat. A repeater re-sends our flood message with
+  // the same packet hash (the hash leaves out the path), so every copy we hear
+  // in the few minutes after sending one of our own goes to the UI to match.
+  // Only hashed while such a send is recent, and only for text packets.
+  if (_ui && _echo_watch_until && (long)(_ms->getMillis() - _echo_watch_until) < 0) {
+    uint8_t t = packet->getPayloadType();
+    if (t == PAYLOAD_TYPE_TXT_MSG || t == PAYLOAD_TYPE_GRP_TXT) {
+      uint8_t hash[MAX_HASH_SIZE];
+      packet->calculatePacketHash(hash);
+      _ui->onOwnFloodEcho(hash, packet->path_len, packet->path);
+    }
+  }
   return false;
+}
+
+void MyMesh::noteOwnFlood(const mesh::Packet* pkt) {
+  uint8_t t = pkt->getPayloadType();
+  if (t != PAYLOAD_TYPE_TXT_MSG && t != PAYLOAD_TYPE_GRP_TXT) return;
+  pkt->calculatePacketHash(_own_flood_hash);
+  _own_flood_new = true;
+  _echo_watch_until = _ms->getMillis() + 180000UL;   // listen for repeats for 3 minutes
+  if (_echo_watch_until == 0) _echo_watch_until = 1;
+}
+
+bool MyMesh::takeOwnTextFlood(uint8_t* hash_out) {
+  if (!_own_flood_new) return false;
+  _own_flood_new = false;
+  if (hash_out) memcpy(hash_out, _own_flood_hash, MAX_HASH_SIZE);
+  return true;
 }
 
 bool MyMesh::allowPacketForward(const mesh::Packet* packet) {
@@ -683,6 +712,7 @@ void MyMesh::sendFloodScoped(const TransportKey& scope, mesh::Packet* pkt, uint3
 }
 
 void MyMesh::sendFloodScoped(const ContactInfo& recipient, mesh::Packet* pkt, uint32_t delay_millis) {
+  noteOwnFlood(pkt);   // MeshDeck: remember our flood DM's hash for "heard xN"
   // TODO: dynamic send_scope, depending on recipient and current 'home' Region
   if (send_unscoped) {
     sendFlood(pkt, delay_millis, _prefs.path_hash_mode + 1);  // app has explicitly requested un-scoped
@@ -695,6 +725,7 @@ void MyMesh::sendFloodScoped(const ContactInfo& recipient, mesh::Packet* pkt, ui
   }
 }
 void MyMesh::sendFloodScoped(const mesh::GroupChannel& channel, mesh::Packet* pkt, uint32_t delay_millis) {
+  noteOwnFlood(pkt);   // MeshDeck: remember our channel message's hash for "heard xN"
   // TODO: have per-channel send_scope
   if (send_unscoped) {
     sendFlood(pkt, delay_millis, _prefs.path_hash_mode + 1);  // app has explicitly requested un-scoped

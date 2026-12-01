@@ -309,6 +309,10 @@ void MessageStore::load() {
       // Clear any stale voice pointers loaded from flash
       t->msgs[j].voice_data = nullptr;
       t->msgs[j].voice_len = 0;
+      // A DM still waiting at power-off can't be confirmed any more (the
+      // expected-ACK table lives in RAM), so show it as Not delivered.
+      DeckMsg& m = t->msgs[j];
+      if ((m.flags & MF_OUT) && m.ack && !(m.flags & (MF_DELIVERED | MF_FAILED))) m.flags |= MF_FAILED;
     }
     t->count = n;
     t->head = n % MD_THREAD_MSGS;
