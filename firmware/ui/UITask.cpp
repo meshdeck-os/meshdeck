@@ -323,6 +323,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   applySettings();
 
   pins.load(hw);                       // map pins: SPIFFS, or the SD mirror (#25)
+  trails.begin(hw);                    // close a trail cut off by a power loss (roadmap 14)
 
   // WiFi: reconnect to the saved network on boot (T-Deck Plus)
   loadWifi();
@@ -357,6 +358,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   _screens[SCR_PINS]      = new PinsScreen(*this);
   _screens[SCR_FILES]     = new FilesScreen(*this);
   _screens[SCR_UPDATE]    = new UpdateScreen(*this);
+  _screens[SCR_TRAILS]    = new TrailsScreen(*this);
 
 
   termLog(C_TERM_SYS, "MeshDeck v%s on MeshCore %s", MESHDECK_VERSION, FIRMWARE_VERSION);
@@ -1886,6 +1888,19 @@ void UITask::drawStatusBar(const char* title) {
     x -= 24;
     drawSymBadge(x, 3);
   }
+
+  // recording a trail (roadmap 14): "REC" when there's room left of the
+  // markers, else just the red dot
+  if (trails.recording()) {
+    const bool word = x - 30 > SCREEN_W / 2 + 18;   // clear of the clock
+    x -= word ? 30 : 10;
+    c.fillCircle(x + 3, 9, 3, C_RED);
+    if (word) {
+      c.setTextColor(C_RED);
+      c.setCursor(x + 9, 5);
+      c.print("REC");
+    }
+  }
 }
 
 void UITask::drawSymBadge(int x, int y) {
@@ -2068,6 +2083,9 @@ void UITask::loop() {
       _gps_fix_lat = loc->getLatitude() / 1000000.0;
       _gps_fix_lon = loc->getLongitude() / 1000000.0;
     }
+    // trail recording runs whatever is on screen (and with the screen off)
+    if (trails.tick(*this) && (_cur == SCR_MAP || _cur == SCR_NEWMAPS) && hw.isDisplayOn())
+      _dirty = true;                     // the map's trail banner changed
     _screens[_cur]->tick1s();
 #ifdef MESHDECK_BETA
     // Ring timeout / Codec2 finish while user is on another screen (incoming)

@@ -718,6 +718,7 @@ void NewMapsScreen::drawChrome(bool have) {
   else
     snprintf(title, sizeof(title), "NewMaps");
   ui.drawStatusBar(title);
+  ui.trails.drawBanner(ui);
 
   c.setTextColor(C_FG_FAINT);
   c.setCursor(90, SCREEN_H - 12);
@@ -797,6 +798,7 @@ void NewMapsScreen::draw() {
     c.print("tools/gen_newmap.py --help");
   }
 
+  ui.trails.drawOnMap(c, _clat, _clon, _scale, NM_LABEL_HALO);   // under nodes and pins
   drawNodes();
   MapOverlay::drawPins(ui, _clat, _clon, _scale, _scale >= 64, NM_LABEL, NM_LABEL_HALO);
   drawChrome(have);
