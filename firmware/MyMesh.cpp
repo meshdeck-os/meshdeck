@@ -1043,6 +1043,15 @@ void MyMesh::onContactResponse(const ContactInfo &contact, const uint8_t *data, 
     }
   }
 
+  // ── Telemetry reply to a request made on the device ────────
+  // Checked first: the login/status matches below go by sender key, not tag,
+  // and would swallow this reply if one of those is pending for the same peer.
+  if (len > 4 && ui_pending_telemetry && tag == ui_pending_telemetry) {
+    ui_pending_telemetry = 0;
+    if (_ui) _ui->onTelemetryResponse(contact, &data[4], len - 4);
+    return;
+  }
+
   // ── Login response ─────────────────────────────────────────
   // Match companion_radio / meshdeck-os: any RESPONSE from the pending peer
   // completes the login attempt (OK / LOGIN_OK / else FAIL). Always notify UI.
@@ -1121,6 +1130,7 @@ void MyMesh::onContactResponse(const ContactInfo &contact, const uint8_t *data, 
     memcpy(&out_frame[i], &data[4], len - 4);
     i += (len - 4);
     _serial->writeFrame(out_frame, i);
+    if (_ui) _ui->onTelemetryResponse(contact, &data[4], len - 4);
   }
 
   // ── Binary / generic request response ──────────────────────
@@ -2491,6 +2501,16 @@ void MyMesh::handleCmdFrame(size_t len) {
 
 static bool save_filter(const ContactInfo& c) {
   return c.type != ADV_TYPE_NONE;   // don't save the transient/anon entries
+}
+
+uint32_t MyMesh::sendTelemetryRequest(const ContactInfo& to, uint32_t& est_timeout, bool& flood) {
+  uint32_t tag = 0;
+  est_timeout = 0;
+  int result = sendRequest(to, REQ_TYPE_GET_TELEMETRY_DATA, tag, est_timeout);
+  if (result == MSG_SEND_FAILED || tag == 0) return 0;
+  flood = (result == MSG_SEND_SENT_FLOOD);
+  ui_pending_telemetry = tag;   // matched in onContactResponse()
+  return tag;
 }
 
 void MyMesh::saveContacts() {

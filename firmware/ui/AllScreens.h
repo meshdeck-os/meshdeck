@@ -961,3 +961,41 @@ private:
   char _status[48] = "Call from Contacts";
 };
 
+
+// ---------------------------------------------------------------- Telemetry
+
+// Contacts -> Telemetry: asks one contact for its sensor readings (battery,
+// position, temperature...) and shows the decoded CayenneLPP reply.
+class TelemetryScreen : public Screen {
+public:
+  TelemetryScreen(UITask& u) : Screen(u) {}
+  void draw() override;
+  bool key(uint8_t c) override;
+  bool nav(NavEvent e) override;
+  bool touch(const TouchEvent& e) override;
+  void tick1s() override;
+
+  void open(const ContactInfo& c);      // pick the contact + send a request
+  void onResponse(const ContactInfo& from, const uint8_t* lpp, uint8_t len);
+
+private:
+  enum State : uint8_t { ST_IDLE = 0, ST_WAIT, ST_GOT, ST_TIMEOUT, ST_FAIL };
+  void request();
+  void checkTimeout();
+  void togglePick(uint8_t perm);        // per-contact "may read mine" flag
+
+  uint8_t  _prefix[6] = {0};
+  char     _name[32] = "";
+  bool     _has_target = false;
+  State    _state = ST_IDLE;
+  char     _err[40] = "";
+  uint32_t _sent_ms = 0;
+  uint32_t _timeout_ms = 20000;
+  bool     _flood = false;
+  uint32_t _got_ms = 0;                 // millis() when the last reply arrived
+  uint32_t _got_epoch = 0;              // local epoch of that reply (0 = clock unset)
+  uint8_t  _lpp[184];                   // last reply (MAX_PACKET_PAYLOAD)
+  uint8_t  _lpp_len = 0;
+  bool     _have_data = false;
+  int      _scroll = 0;                 // first reading row shown
+};
