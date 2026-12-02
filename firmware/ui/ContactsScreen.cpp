@@ -46,6 +46,8 @@ static bool nameMatches(const char* name, const char* filt) {
 
 void ContactsScreen::rebuildFilter() {
   _fn = 0;
+  _built_ms = millis();
+  _built_n = ui.mesh ? ui.mesh->getNumContacts() : 0;
   if (!ui.mesh) return;
   // Always keep filter NUL-terminated; only apply when user typed something
   if (_flen < 0) _flen = 0;
@@ -92,8 +94,14 @@ void ContactsScreen::draw() {
   GFXcanvas16& c = ui.cv();
   c.fillScreen(C_BG);
 
-  // Rebuild every frame so adds/removes stay correct (cheap for a few hundred contacts)
-  rebuildFilter();
+  // Rebuild the filtered list only when something can have changed: the
+  // contact count, or every 2 s (renames from adverts). Copying ~350 contacts
+  // on every frame was cheap in internal RAM but costly now the contacts table
+  // lives in PSRAM. Typing, backspace, enter() and removals rebuild directly.
+  {
+    const int n = ui.mesh ? ui.mesh->getNumContacts() : 0;
+    if (n != _built_n || millis() - _built_ms > 2000) rebuildFilter();
+  }
 
   // Title count = listed (excludes anon slots), not raw table size
   char title[40];
