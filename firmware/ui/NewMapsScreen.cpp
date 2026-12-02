@@ -219,6 +219,12 @@ void NewMapsScreen::enter() {
       break;
     }
     case UITask::MAPREQ_PICK: _ov.openPick(); _info_on = false; break;
+    case UITask::MAPREQ_GOTO:              // a pin from the Pins screen
+      ui.mapGotoPoint(_clat, _clon);
+      if (_scale < 256) _scale = 256;
+      _panning = false;
+      _info_on = false;
+      break;
     default: break;
   }
 }
@@ -715,7 +721,7 @@ void NewMapsScreen::drawChrome(bool have) {
 
   c.setTextColor(C_FG_FAINT);
   c.setCursor(90, SCREEN_H - 12);
-  c.print("long-tap info  m menu");
+  c.print("hold=info/pin  m menu");
 
   c.setTextColor(C_FG_FAINT);
   c.setCursor(SCREEN_W - 92, STATUS_H + 2);
@@ -792,6 +798,7 @@ void NewMapsScreen::draw() {
   }
 
   drawNodes();
+  MapOverlay::drawPins(ui, _clat, _clon, _scale, _scale >= 64, NM_LABEL, NM_LABEL_HALO);
   drawChrome(have);
   captureSnap();
   _ov.drawOver(ui, _clat, _clon);
@@ -891,15 +898,28 @@ static void nmScanFeats(const NewMapPack* pk, const NewMapPt* pts, uint32_t n_pt
 void NewMapsScreen::identifyAt(int x, int y) {
   double tlat, tlon;
   screenToLatLon(x, y, tlat, tlon);
-  char ns = tlat >= 0 ? 'N' : 'S';
-  char ew = tlon >= 0 ? 'E' : 'W';
-  snprintf(_info_coord, sizeof(_info_coord), "%.4f %c  %.4f %c",
-           fabs(tlat), ns, fabs(tlon), ew);
-
   _info_title[0] = 0;
   _info_sub[0] = 0;
   _info_kind[0] = 0;
   _info_place[0] = 0;
+  _info_on = true;
+  _info_opened = millis();
+
+  // a pin wins over whatever map feature is under it
+  _info_pin = MapOverlay::pinAt(ui, x, y, _clat, _clon, _scale);
+  if (const Waypoint* w = ui.pins.at(_info_pin)) {
+    tlat = w->lat / 1000000.0;
+    tlon = w->lon / 1000000.0;
+    snprintf(_info_title, sizeof(_info_title), "%s", w->name);
+    snprintf(_info_kind, sizeof(_info_kind), "%s pin", Waypoints::typeName(w->type));
+  }
+  _info_lat = tlat;
+  _info_lon = tlon;
+  char ns = tlat >= 0 ? 'N' : 'S';
+  char ew = tlon >= 0 ? 'E' : 'W';
+  snprintf(_info_coord, sizeof(_info_coord), "%.4f %c  %.4f %c",
+           fabs(tlat), ns, fabs(tlon), ew);
+  if (_info_pin >= 0) return;
 
   double ys = _scale / cos(_clat * 0.017453292519943295);
   double half_lon = (SCREEN_W / 2.0) / _scale;
@@ -976,6 +996,14 @@ void NewMapsScreen::identifyAt(int x, int y) {
   _info_opened = millis();
 }
 
+// Long-press info card button (the card is 268x118, centred, 10 px above the bottom)
+#define NM_CARD_W     268
+#define NM_CARD_H     118
+#define NM_PINBTN_W   78
+#define NM_PINBTN_H   20
+#define NM_PINBTN_X   ((SCREEN_W + NM_CARD_W) / 2 - NM_PINBTN_W - 10)
+#define NM_PINBTN_Y   (SCREEN_H - 10 - NM_PINBTN_H - 8)
+
 void NewMapsScreen::drawInfoCard() {
   GFXcanvas16& c = ui.cv();
   const int mw = 268, mh = 118;
@@ -1012,6 +1040,18 @@ void NewMapsScreen::drawInfoCard() {
   c.setTextColor(C_FG_FAINT);
   c.setCursor(mx + 20, my + mh - 16);
   c.print("tap to close");
+
+  // Drop pin / Open pin (p)
+  c.fillRoundRect(NM_PINBTN_X, NM_PINBTN_Y, NM_PINBTN_W, NM_PINBTN_H, 4, NM_PRI_CASE);
+  c.setTextColor(RGB565(255, 255, 250));
+  c.setCursor(NM_PINBTN_X + 8, NM_PINBTN_Y + 6);
+  c.print(_info_pin >= 0 ? "p Open pin" : "p Drop pin");
+}
+
+void NewMapsScreen::infoPinAction() {
+  _info_on = false;
+  if (_info_pin >= 0) ui.openPin(_info_pin);
+  else ui.dropPin(_info_lat, _info_lon);
 }
 
 bool NewMapsScreen::zoomBy(int dir) {
@@ -1030,6 +1070,7 @@ bool NewMapsScreen::key(uint8_t k) {
     _info_on = false;
     return true;
   }
+  if (_info_on && (k == 'p' || k == 'P')) { infoPinAction(); return true; }
   if (_ov.key(ui, k, _clat, _clon)) { _panning = false; return true; }
   // T-Deck prints + on O and - on I. Also accept q/a and symbol-layer + -.
   if (k == '+' || k == '=' || k == 'q' || k == 'Q' || k == ']' ||
@@ -1079,6 +1120,12 @@ bool NewMapsScreen::touch(const TouchEvent& e) {
     }
     if (e.kind == TouchEvent::RELEASE && millis() - _info_opened < 600)
       return true;  // swallow the lift after long-press
+    if (e.kind == TouchEvent::TAP &&
+        e.x >= NM_PINBTN_X - 4 && e.x < NM_PINBTN_X + NM_PINBTN_W + 4 &&
+        e.y >= NM_PINBTN_Y - 4 && e.y < NM_PINBTN_Y + NM_PINBTN_H + 4) {
+      infoPinAction();
+      return true;
+    }
     if (e.kind == TouchEvent::TAP || e.kind == TouchEvent::RELEASE) {
       _info_on = false;
       return true;
