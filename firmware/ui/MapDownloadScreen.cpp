@@ -1,4 +1,5 @@
 #include "AllScreens.h"
+#include <esp_heap_caps.h>
 #include <helpers/TxtDataHelpers.h>
 #include <ctype.h>
 
@@ -34,10 +35,13 @@ void MapDownloadScreen::enter() {
 }
 
 void MapDownloadScreen::loadIndex() {
-  static char buf[4096];
+  // 4 KB only while parsing, in PSRAM (was a static buffer in internal RAM)
+  const size_t BUF_SZ = 4096;
+  char* buf = (char*)heap_caps_malloc(BUF_SZ, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!buf) { _status = "Out of memory"; return; }
   int len = 0;
-  const char* err = ui.downloadMapIndex(buf, sizeof(buf), len);
-  if (err) { _status = err; return; }
+  const char* err = ui.downloadMapIndex(buf, BUF_SZ, len);
+  if (err) { _status = err; heap_caps_free(buf); return; }
 
   _n = 0;
   char* p = buf;
@@ -57,6 +61,7 @@ void MapDownloadScreen::loadIndex() {
     if (!nl) break;
     p = nl + 1;
   }
+  heap_caps_free(buf);               // names and codes were copied out above
   _status = _n ? nullptr : "No regions found";
   rebuildFilter();
 }

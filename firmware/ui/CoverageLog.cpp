@@ -1,4 +1,5 @@
 #include "CoverageLog.h"
+#include <esp_heap_caps.h>
 #include "UITask.h"
 #include <helpers/sensors/LocationProvider.h>
 #include <Packet.h>
@@ -22,7 +23,7 @@ const size_t   COUNT_CAP  = 1024UL * 1024UL;        // count lines only in files
 UITask*  g_ui = nullptr;
 bool     g_on = false;
 
-char     p_line[MAX_PEND][LINE_CAP];
+char   (*p_line)[LINE_CAP] = nullptr;                 // MAX_PEND lines, PSRAM, made when logging starts
 uint32_t p_ymd[MAX_PEND];                           // local date of each waiting line
 int      p_n = 0;
 uint32_t p_first_ms = 0;                            // when the oldest waiting line arrived
@@ -174,6 +175,10 @@ void onRx(float snr, float rssi, const uint8_t* raw, int len) {
   time_t t = (time_t)utc;
   struct tm tm;
   gmtime_r(&t, &tm);
+  if (!p_line) {
+    p_line = (char (*)[LINE_CAP])heap_caps_calloc(MAX_PEND, LINE_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!p_line) return;
+  }
   snprintf(p_line[p_n], LINE_CAP,
            "%04d-%02d-%02dT%02d:%02d:%02dZ,%.6f,%.6f,%ld,%d,%.2f,%s,%s,%d\n",
            tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
