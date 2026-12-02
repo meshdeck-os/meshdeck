@@ -23,7 +23,23 @@ UITask ui_task(&board, &serial_interface);
 
 StdRNG fast_rng;
 SimpleMeshTables tables;
-MyMesh the_mesh(radio_driver, fast_rng, rtc_clock, tables, store, &ui_task);
+// MyMesh holds the contacts table and more (~79 KB). As a plain global it sat
+// in internal RAM, which Bluetooth, WiFi, TLS and the voice codec all need, so
+// it is built in PSRAM at the start of setup() instead (internal RAM only if
+// PSRAM fails). Everything else reaches it through the same name or a pointer.
+#include <new>
+#include <esp_heap_caps.h>
+static MyMesh* g_mesh = nullptr;
+#define the_mesh (*g_mesh)
+
+static void createMesh() {
+  void* mem = heap_caps_malloc(sizeof(MyMesh), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  const bool in_psram = mem != nullptr;
+  if (!mem) mem = heap_caps_malloc(sizeof(MyMesh), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!mem) { Serial.println("FATAL: no memory for the mesh"); while (1) delay(1000); }
+  g_mesh = new (mem) MyMesh(radio_driver, fast_rng, rtc_clock, tables, store, &ui_task);
+  Serial.printf("mesh object: %u bytes in %s\n", (unsigned)sizeof(MyMesh), in_psram ? "PSRAM" : "internal RAM");
+}
 
 void halt() {
   while (1);
@@ -31,6 +47,7 @@ void halt() {
 
 void setup() {
   Serial.begin(115200);
+  createMesh();
 
   board.begin();
 
