@@ -67,6 +67,11 @@ Robocopy exit code `0` often means **nothing was copied** — do not trust it al
 
 ### 3. Bump `MESHDECK_VERSION` and sync `platformio.local.ini`
 
+> **Pull requests: don't change `MESHDECK_VERSION`.** The maintainer sets the
+> version at release. A bump in a PR collides with every other open PR on that
+> one line after each merge. Bump it locally to tell your own test flashes
+> apart, but leave it out of the commit.
+
 Version lives in **both**:
 
 - `platformio.local.ini` (repo root)
@@ -86,7 +91,8 @@ Format:
 
 **Rules:**
 
-- **Every** firmware/UI change set that will be flashed must bump this string.
+- **Every** firmware/UI change set that will be flashed must bump this string
+  (locally; see the note above for PRs).
 - Same calendar day → advance the letter (`…_260810a` → `…_260810b`).
 - New day → set today’s `YYMMDD` and reset letter to `a`.
 - Edit the root `platformio.local.ini`, then **copy** it:
@@ -122,10 +128,11 @@ Do not assume PlatformIO watches `firmware/`; the example tree is what compiles.
 - [ ] Changes made under `firmware/` (source of truth)
 - [ ] Synced to `build/meshcore/examples/meshdeck/`
 - [ ] Spot-check: key files byte-identical (`fc` / Python)
-- [ ] `MESHDECK_VERSION` bumped (`1.0.0_YYMMDDx`)
+- [ ] Local test build: `MESHDECK_VERSION` bumped (`1.0.0_YYMMDDx`)
 - [ ] Root `platformio.local.ini` copied to `build/meshcore/platformio.local.ini`
 - [ ] Both inis report the same version string
 - [ ] User told new version string so they can confirm on device after flash
+- [ ] Pull request: `MESHDECK_VERSION` **not** changed (the maintainer sets it at release)
 
 ## Common pitfalls
 
