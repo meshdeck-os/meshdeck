@@ -1101,7 +1101,7 @@ private:
   void selfTestLaunch(uint8_t job);
   void selfTestFail(uint8_t err);
   void selfTestEndForCall();
-  bool selfTestPickMode(int idx);   // Codec2 mode chooser on the results screen
+  bool selfTestPickMode(int idx);   // Codec2 mode chooser (pick, then record)
   void selfTestResults();           // UI side: stats for the mode just coded
   bool _selftest = false;
   uint8_t _st_pending_job = 0;   // job to start once Codec2 init finishes
