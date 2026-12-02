@@ -32,6 +32,8 @@
 #ifdef MESHDECK_BETA
 #include <driver/i2s.h>
 #include <esp_heap_caps.h>
+#include <math.h>                     // voice self-test level meter
+#include <helpers/TxtDataHelpers.h>   // StrHelper (voice self-test radio line)
 
 #ifndef PCM16_SAMPLES
 #define PCM16_SAMPLES 640
@@ -179,6 +181,7 @@ static void stopDecWorker();
 static void stopVoiceWorker();
 static bool ensureHdStack();
 static void freeHdStack();
+static void stopSelfTestWorker();   // voice self-test (end of file)
 
 // ============================================================
 // TX retransmit + RX jitter buffer
@@ -955,6 +958,7 @@ static void stopVoiceWorker() {
 
 static void freeHdStack() {
   // Must only run when neither TX nor decode task is using the buffer.
+  stopSelfTestWorker();  // self-test worker also runs on the HD stack (no-op if idle)
   if (g_dec_task || g_voice_task) {
     Serial.println("[voice] freeHdStack: tasks still alive - stop first");
     stopDecWorker();
@@ -1160,6 +1164,55 @@ static bool ensureVoiceWorker() {
   return true;
 }
 
+// Mic bring-up shared by the call TX worker and the voice self-test:
+// MCLK must be running before ES7210 register config, then drain the
+// settle / DC transient. Runs on a worker task (blocking ~0.5 s).
+static bool mic_bringup(int* settle_peak_out) {
+  if (!mic_i2s_start()) return false;
+
+  vTaskDelay(pdMS_TO_TICKS(50));
+  es7210_config();
+  vTaskDelay(pdMS_TO_TICKS(50));
+
+  // Flush settle / DC transient (mono ALL_LEFT frames)
+  static int16_t settle[512];
+  size_t junk = 0;
+  int settle_peak = 0;
+  for (int i = 0; i < 12; i++) {
+    if (i2s_read(I2S_NUM_1, (char*)settle, sizeof(settle),
+                 &junk, pdMS_TO_TICKS(50)) == ESP_OK) {
+      int n = (int)(junk / sizeof(int16_t));
+      for (int j = 0; j < n; j++) {
+        int a = settle[j];
+        if (a < 0) a = -a;
+        if (a > settle_peak) settle_peak = a;
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+  if (settle_peak_out) *settle_peak_out = settle_peak;
+  return true;
+}
+
+// DC block + soft clip in place (what the call does to every mic frame before
+// Codec2). dc_acc is the caller's one-pole DC state. Returns frame peak.
+static int mic_dc_block_clip(int16_t* buf, int n, int32_t* dc_acc) {
+  int peak = 0;
+  for (int i = 0; i < n; i++) {
+    int32_t x = buf[i];
+    // one-pole DC estimate
+    *dc_acc += (x - (*dc_acc >> 8));
+    x -= (*dc_acc >> 8);
+    if (x > 30000) x = 30000;
+    if (x < -30000) x = -30000;
+    buf[i] = (int16_t)x;
+    int a = (int)x;
+    if (a < 0) a = -a;
+    if (a > peak) peak = a;
+  }
+  return peak;
+}
+
 static void voiceWorkerTask(void* /*param*/) {
   Serial.printf("[voice] worker start  heap=%u  largest_int=%u\n",
                 (unsigned)ESP.getFreeHeap(),
@@ -1214,33 +1267,12 @@ static void voiceWorkerTask(void* /*param*/) {
     if (!g_mic_started) {
       Serial.printf("[voice] starting mic I2S  to=%s\n", g_target.name);
 
-      // MCLK must be running before ES7210 register config
-      if (!mic_i2s_start()) {
+      int settle_peak = 0;
+      if (!mic_bringup(&settle_peak)) {
         Serial.println("[voice] mic_i2s_start failed");
         g_ptt = false;
         vTaskDelay(pdMS_TO_TICKS(50));
         continue;
-      }
-
-      vTaskDelay(pdMS_TO_TICKS(50));
-      es7210_config();
-      vTaskDelay(pdMS_TO_TICKS(50));
-
-      // Flush settle / DC transient (mono ALL_LEFT frames)
-      static int16_t settle[512];
-      size_t junk = 0;
-      int settle_peak = 0;
-      for (int i = 0; i < 12; i++) {
-        if (i2s_read(I2S_NUM_1, (char*)settle, sizeof(settle),
-                     &junk, pdMS_TO_TICKS(50)) == ESP_OK) {
-          int n = (int)(junk / sizeof(int16_t));
-          for (int j = 0; j < n; j++) {
-            int a = settle[j];
-            if (a < 0) a = -a;
-            if (a > settle_peak) settle_peak = a;
-          }
-        }
-        vTaskDelay(pdMS_TO_TICKS(5));
       }
       Serial.printf("[voice] mic settle peak=%d (want >> 100 if mic live)\n",
                     settle_peak);
@@ -1286,19 +1318,7 @@ static void voiceWorkerTask(void* /*param*/) {
     // that clips and wrecks Codec2 (sounds like static).
     {
       static int32_t dc_acc = 0;
-      int peak = 0;
-      for (int i = 0; i < FRAME_SAMPLES_16K; i++) {
-        int32_t x = g_frame[i];
-        // one-pole DC estimate
-        dc_acc += (x - (dc_acc >> 8));
-        x -= (dc_acc >> 8);
-        if (x > 30000) x = 30000;
-        if (x < -30000) x = -30000;
-        g_frame[i] = (int16_t)x;
-        int a = (int)x;
-        if (a < 0) a = -a;
-        if (a > peak) peak = a;
-      }
+      int peak = mic_dc_block_clip(g_frame, FRAME_SAMPLES_16K, &dc_acc);
       static uint32_t last_pk;
       if (millis() - last_pk > 500) {
         last_pk = millis();
@@ -1599,6 +1619,9 @@ void VoiceScreen::handleCallControl(UITask& ui, uint8_t ctrl,
         sendVoiceControl(ui, *from, VOICE_CTRL_BUSY);
       return;
     }
+    // A real call wins over the voice self-test: stop it (mic/speaker/worker
+    // released) before ringing so the normal Accept/Decline flow takes over.
+    if (_selftest) selfTestEndForCall();
     g_call_state = CALL_INCOMING;
     g_incoming = true;
     g_incoming_snr = snr;
@@ -1690,6 +1713,10 @@ void VoiceScreen::enter() {
   g_ptt = false;
   g_tx_finishing = false;
   _hwok = es7210_probe();
+  if (_selftest) {
+    selfTestEnter();
+    return;
+  }
 
   if (g_has_target && ui.mesh) {
     ContactInfo c;
@@ -1736,6 +1763,7 @@ void VoiceScreen::leave() {
   // Leaving the call UI always hangs up so the next call starts clean.
   Serial.printf("[voice] leave state=%d ptt=%d\n",
                 (int)g_call_state, g_ptt ? 1 : 0);
+  if (_selftest) selfTestLeave();  // stop worker, free PSRAM; HD stack freed below
   if (g_call_state != CALL_IDLE || g_incoming || g_ptt) {
     endCall(ui, true);
   } else {
@@ -1754,6 +1782,12 @@ void VoiceScreen::leave() {
 void VoiceScreen::draw() {
   GFXcanvas16& c = ui.cv();
   c.fillScreen(C_BG);
+#ifdef MESHDECK_BETA
+  if (_selftest) {
+    selfTestDraw(c);
+    return;
+  }
+#endif
   ui.drawStatusBar("Voice Call");
 
 #ifndef MESHDECK_BETA
@@ -1912,6 +1946,8 @@ void VoiceScreen::draw() {
 
 bool VoiceScreen::key(uint8_t k) {
 #ifdef MESHDECK_BETA
+  if (_selftest) return selfTestKey(k);
+
   // Decline (also handled globally by UITask overlay)
   if ((g_call_state == CALL_INCOMING || g_incoming) &&
       (k == 'n' || k == 'N' || k == 0x1B)) {
@@ -2080,6 +2116,9 @@ bool VoiceScreen::nav(NavEvent e) {
 
 void VoiceScreen::tick1s() {
 #ifdef MESHDECK_BETA
+  // Self-test reaps its own Codec2 init first (no c2rx needed for a local test)
+  if (_selftest) pollSelfTest();
+
   // Wait until c2init task has fully exited (handle cleared) before freeing stack
   if (g_c2_init_req && g_c2_init_done && !g_c2_task) {
     freeCodec2InitStack();
@@ -2631,3 +2670,755 @@ void VoiceScreen::onTargetAdvert(const ContactInfo& contact) {
   }
 }
 #endif
+
+#ifdef MESHDECK_BETA
+// ============================================================
+// Voice self-test (Settings -> Voice self-test), single device.
+//
+// Record ~3 s of 16 kHz mono from the ES7210 mic exactly like PTT does
+// (mic_bringup + DC block/clip), Codec2-encode it into the same packets a
+// call sends (encode16k / flush / packetData, FRAMES_PER_PKT per packet),
+// decode those packets (decodePacket) and play them through the call's
+// speaker path (spk_i2s_start / spk_write_mono, call volume + AGC).
+// Nothing is transmitted. Work runs on one worker task using the call's
+// shared HD stack (ensureHdStack); the UI only polls volatile progress.
+//
+// Task lifetime: the worker parks itself with vTaskSuspend once done (mic
+// and speaker already released). The UI deletes it from the same core while
+// it is suspended, so FreeRTOS frees it immediately and the HD stack / TCB
+// can be reused or freed right away.
+// ============================================================
+
+static constexpr int ST_FRAMES   = 3000 / Codec2Engine::FRAME_MS;         // 75 x 40 ms
+static constexpr int ST_SAMPLES  = ST_FRAMES * FRAME_SAMPLES_16K;        // 48000 @ 16 kHz
+static constexpr int ST_MIN_FRAMES = 5;                                  // 0.2 s before early stop
+static constexpr int ST_MAX_PKTS = (ST_FRAMES + Codec2Engine::FRAMES_PER_PKT - 1) /
+                                   Codec2Engine::FRAMES_PER_PKT;         // 4
+static constexpr int ST_PKT_MAX  = Codec2Engine::FRAMES_PER_PKT * 8;     // bpf <= 8 (begin())
+
+enum : uint8_t { ST_JOB_NONE = 0, ST_JOB_RECORD, ST_JOB_PLAY };
+enum : uint8_t {
+  ST_IDLE = 0, ST_PREP, ST_MIC, ST_RECORD, ST_ENCODE, ST_DECODE, ST_PLAY, ST_DONE, ST_ERROR
+};
+enum : uint8_t {
+  ST_ERR_NONE = 0, ST_ERR_NOMIC, ST_ERR_CODEC, ST_ERR_CODEC_RAM, ST_ERR_NOMEM,
+  ST_ERR_STACK, ST_ERR_TASK, ST_ERR_MIC_I2S, ST_ERR_MIC_DATA, ST_ERR_ENCODE, ST_ERR_SPK
+};
+
+static volatile uint8_t g_st_phase    = ST_IDLE;
+static volatile uint8_t g_st_err      = ST_ERR_NONE;
+static volatile bool    g_st_abort    = false;   // UI -> worker: stop now
+static volatile bool    g_st_stop_rec = false;   // UI -> worker: end recording early
+static volatile bool    g_st_done     = false;   // worker -> UI: finished and parked
+static volatile int     g_st_level    = 0;       // live peak (record / playback)
+static volatile int     g_st_progress = 0;       // frames recorded / coded / played
+static volatile int     g_st_frames   = 0;       // frames recorded this take
+static volatile bool    g_st_mic_on   = false;   // mic I2S installed by the worker
+static uint8_t          g_st_job      = ST_JOB_NONE;
+static TaskHandle_t     g_st_task     = nullptr;
+static StaticTask_t*    g_st_tcb      = nullptr; // internal heap, only while a task exists
+
+// PSRAM, allocated on first record, freed on leave
+static int16_t* g_st_pcm = nullptr;   // mic PCM, then decoded PCM (in place)
+static uint8_t* g_st_c2  = nullptr;   // packets at ST_PKT_MAX stride
+
+// Results: written by the worker before g_st_done, read by the UI after
+static int      g_st_out_samples = 0;
+static int      g_st_npkts       = 0;
+static uint16_t g_st_pkt_len[ST_MAX_PKTS];
+static int      g_st_c2_bytes    = 0;
+static int      g_st_rec_peak    = 0;
+static bool     g_st_have_result = false;
+static uint32_t g_st_air_full_ms = 0, g_st_air_total_ms = 0, g_st_air_last_ms = 0;
+
+// -- worker side ---------------------------------------------------------
+
+static bool stRecord() {
+  g_st_phase = ST_MIC;
+  int settle_peak = 0;
+  if (!mic_bringup(&settle_peak)) {
+    g_st_err = ST_ERR_MIC_I2S;
+    return false;
+  }
+  g_st_mic_on = true;
+  Serial.printf("[voice-test] mic settle peak=%d\n", settle_peak);
+
+  g_st_phase = ST_RECORD;
+  const size_t need = FRAME_SAMPLES_16K * sizeof(int16_t);
+  int32_t dc_acc = 0;
+  int frames = 0, peak_all = 0;
+  bool stalled = false;
+  while (frames < ST_FRAMES && !g_st_abort &&
+         !(g_st_stop_rec && frames >= ST_MIN_FRAMES)) {
+    int16_t* dst = g_st_pcm + frames * FRAME_SAMPLES_16K;
+    size_t got = 0;
+    int dry = 0;
+    while (got < need && !g_st_abort) {
+      size_t br = 0;
+      esp_err_t e = i2s_read(I2S_NUM_1, (char*)dst + got, need - got,
+                             &br, pdMS_TO_TICKS(100));
+      if (e != ESP_OK || br == 0) {
+        if (++dry >= 10) { stalled = true; break; }   // ~1 s without samples
+        continue;
+      }
+      got += br;
+    }
+    if (got < need) break;
+    int pk = mic_dc_block_clip(dst, FRAME_SAMPLES_16K, &dc_acc);
+    if (pk > peak_all) peak_all = pk;
+    frames++;
+    g_st_level = pk;
+    g_st_progress = frames;
+  }
+  mic_i2s_stop();
+  g_st_mic_on = false;
+  g_st_level = 0;
+  g_st_frames = frames;
+  g_st_rec_peak = peak_all;
+  Serial.printf("[voice-test] recorded %d frames peak=%d stalled=%d\n",
+                frames, peak_all, stalled ? 1 : 0);
+  if (g_st_abort) return false;
+  if (stalled || frames < ST_MIN_FRAMES) {
+    g_st_err = ST_ERR_MIC_DATA;
+    return false;
+  }
+  return true;
+}
+
+static bool stTakePacket() {
+  int n = (int)g_c2.packetLen();
+  if (n <= 0 || n > ST_PKT_MAX || g_st_npkts >= ST_MAX_PKTS) {
+    Serial.printf("[voice-test] bad packet len=%d n=%d\n", n, g_st_npkts);
+    g_st_err = ST_ERR_ENCODE;
+    return false;
+  }
+  memcpy(g_st_c2 + g_st_npkts * ST_PKT_MAX, g_c2.packetData(), n);
+  g_st_pkt_len[g_st_npkts++] = (uint16_t)n;
+  g_st_c2_bytes += n;
+  g_c2.clearPacket();
+  return true;
+}
+
+static bool stCode() {
+  if (!g_c2.ready()) {
+    g_st_err = ST_ERR_CODEC;
+    return false;
+  }
+  // Encode: 40 ms frames, a packet every FRAMES_PER_PKT, final partial via
+  // flush() - the same sequence the call's c2work task uses.
+  g_st_phase = ST_ENCODE;
+  g_st_progress = 0;
+  g_c2.clearPacket();
+  const int frames = g_st_frames;
+  for (int f = 0; f < frames && !g_st_abort; f++) {
+    if (g_c2.encode16k(g_st_pcm + f * FRAME_SAMPLES_16K, FRAME_SAMPLES_16K)) {
+      if (!stTakePacket()) return false;
+    }
+    g_st_progress = f + 1;
+    if ((f & 3) == 3) vTaskDelay(1);
+  }
+  if (g_st_abort) return false;
+  if (g_c2.flush() && !stTakePacket()) return false;
+  g_c2.clearPacket();
+
+  // Decode each packet as the receiver would, in place over the mic PCM
+  g_st_phase = ST_DECODE;
+  g_st_progress = 0;
+  int out = 0;
+  for (int p = 0; p < g_st_npkts && !g_st_abort; p++) {
+    int n = g_c2.decodePacket(g_st_c2 + p * ST_PKT_MAX, g_st_pkt_len[p],
+                              g_st_pcm + out, (size_t)(ST_SAMPLES - out));
+    if (n > 0) out += n;
+    g_st_progress = out / FRAME_SAMPLES_16K;
+    vTaskDelay(1);
+  }
+  g_st_out_samples = out;
+  Serial.printf("[voice-test] %d frames -> %d pkts %d B -> %d samples\n",
+                frames, g_st_npkts, g_st_c2_bytes, out);
+  if (g_st_abort) return false;
+  if (out <= 0) {
+    g_st_err = ST_ERR_ENCODE;
+    return false;
+  }
+  return true;
+}
+
+static void stPlay() {
+  g_st_phase = ST_PLAY;
+  g_st_progress = 0;
+  const int n = g_st_out_samples;
+  if (n <= 0 || !g_st_pcm) return;
+
+  // A UI beep (DeckHW::i2sTone) can hold I2S0 for a moment - retry briefly.
+  bool spk = false;
+  for (int i = 0; i < 20 && !g_st_abort; i++) {
+    if (spk_i2s_start()) { spk = true; break; }
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+  if (!spk) {
+    if (!g_st_abort) g_st_err = ST_ERR_SPK;
+    return;
+  }
+  int f = 0;
+  for (int off = 0; off + FRAME_SAMPLES_16K <= n && !g_st_abort;
+       off += FRAME_SAMPLES_16K, f++) {
+    g_st_level = pcm_peak(g_st_pcm + off, FRAME_SAMPLES_16K);
+    spk_write_mono(g_st_pcm + off, FRAME_SAMPLES_16K);
+    g_st_progress = f + 1;
+    if ((f & 15) == 15) vTaskDelay(1);
+  }
+  // ~150 ms of silence pushes the last audio out of the 8x256 DMA ring
+  // before the driver is removed (otherwise the tail gets cut).
+  if (!g_st_abort) spk_write_silence(2400);
+  vTaskDelay(pdMS_TO_TICKS(40));
+  spk_i2s_stop();
+  g_last_rx_play_ms = 0;
+  g_st_level = 0;
+}
+
+static void selfTestTask(void* /*param*/) {
+  bool ok = true;
+  if (g_st_job == ST_JOB_RECORD) ok = stRecord() && stCode();
+  if (ok && !g_st_abort) stPlay();
+  // Belt and braces: never leave a driver installed behind us
+  if (g_st_mic_on) {
+    mic_i2s_stop();
+    g_st_mic_on = false;
+  }
+  if (g_spk_started) spk_i2s_stop();
+  {
+    UBaseType_t hwm = uxTaskGetStackHighWaterMark(nullptr);
+    Serial.printf("[voice-test] worker done err=%u stack_hwm=%u words\n",
+                  (unsigned)g_st_err, (unsigned)hwm);
+  }
+  __sync_synchronize();   // results visible before the done flag
+  g_st_done = true;
+  // Park: the UI deletes this task (same core, suspended -> freed at once)
+  for (;;) vTaskSuspend(nullptr);
+}
+
+// -- UI side --------------------------------------------------------------
+
+// Delete a parked (or, after a timeout, stuck) worker and release its TCB.
+static void stReapTask() {
+  if (g_st_task) {
+    UBaseType_t before = uxTaskGetNumberOfTasks();
+    vTaskDelete(g_st_task);
+    g_st_task = nullptr;
+    // Expected to be immediate (same core, task not running). If FreeRTOS
+    // ever defers cleanup to the idle task, give it a moment; never free a
+    // TCB that may still sit on the termination list (leak ~350 B instead).
+    for (int i = 0; i < 20 && uxTaskGetNumberOfTasks() >= before; i++)
+      vTaskDelay(pdMS_TO_TICKS(5));
+    if (uxTaskGetNumberOfTasks() >= before) {
+      Serial.println("[voice-test] task cleanup deferred - keeping TCB");
+      g_st_tcb = nullptr;
+      return;
+    }
+  }
+  if (g_st_tcb) {
+    heap_caps_free(g_st_tcb);
+    g_st_tcb = nullptr;
+  }
+}
+
+static bool stWorkerParked() {
+  return g_st_task && g_st_done && eTaskGetState(g_st_task) == eSuspended;
+}
+
+// Stop the worker and make sure mic + speaker are released. Blocks the UI
+// briefly (normally < 100 ms; worst case an i2s_write timeout).
+static void stopSelfTestWorker() {
+  if (!g_st_task) return;
+  g_st_abort = true;
+  for (int i = 0; i < 300 && !stWorkerParked(); i++)
+    vTaskDelay(pdMS_TO_TICKS(10));
+  bool clean = stWorkerParked();
+  if (!clean) Serial.println("[voice-test] worker did not park - forcing delete");
+  stReapTask();
+  if (!clean) {
+    if (g_st_mic_on) {
+      mic_i2s_stop();
+      g_st_mic_on = false;
+    }
+    spk_i2s_stop();
+  }
+  g_st_abort = false;
+  g_st_level = 0;
+}
+
+static void stFreeBuffers() {
+  if (g_st_pcm) { heap_caps_free(g_st_pcm); g_st_pcm = nullptr; }
+  if (g_st_c2)  { heap_caps_free(g_st_c2);  g_st_c2  = nullptr; }
+  g_st_have_result = false;
+  g_st_out_samples = 0;
+  g_st_npkts = 0;
+  g_st_c2_bytes = 0;
+  g_st_frames = 0;
+}
+
+static void stReapCodec2Init() {
+  if (g_c2_init_req && g_c2_init_done && !g_c2_task) {
+    freeCodec2InitStack();
+    g_c2_init_req = false;
+  }
+}
+
+// Bytes on air for one voice media packet carrying codec_bytes of Codec2:
+// MeshCore REQ = [header][path_len] + dest/src hash + MAC + AES blocks of
+// [tag 4][type][ver][flags][seq][codec...]. Direct, zero-hop (no path bytes).
+static int stRawLen(int codec_bytes) {
+  int plain = 4 + 2 + 2 + codec_bytes;
+  int enc = (plain + CIPHER_BLOCK_SIZE - 1) / CIPHER_BLOCK_SIZE * CIPHER_BLOCK_SIZE;
+  return 2 + 2 * PATH_HASH_SIZE + CIPHER_MAC_SIZE + enc;
+}
+
+static void stFmtMs(char* b, size_t n, uint32_t ms) {
+  if (ms < 1000) snprintf(b, n, "%u ms", (unsigned)ms);
+  else snprintf(b, n, "%u.%02u s", (unsigned)(ms / 1000), (unsigned)((ms % 1000) / 10));
+}
+
+void VoiceScreen::selfTestEnter() {
+  _st_pending_job = ST_JOB_NONE;
+  _st_last_draw = 0;
+  g_st_have_result = false;
+  g_st_err = _hwok ? ST_ERR_NONE : ST_ERR_NOMIC;
+  g_st_phase = _hwok ? ST_IDLE : ST_ERROR;
+  strcpy(_status, _hwok ? "Ready" : "No microphone found");
+  Serial.printf("[voice-test] enter hwok=%d ready=%d\n", _hwok ? 1 : 0,
+                g_c2.ready() ? 1 : 0);
+}
+
+void VoiceScreen::selfTestLeave() {
+  stopSelfTestWorker();
+  stFreeBuffers();
+  _selftest = false;
+  _st_pending_job = ST_JOB_NONE;
+  g_st_phase = ST_IDLE;
+  g_st_err = ST_ERR_NONE;
+  Serial.println("[voice-test] leave (worker stopped, buffers freed)");
+}
+
+void VoiceScreen::selfTestEndForCall() {
+  Serial.println("[voice-test] incoming call - ending self-test");
+  selfTestLeave();
+  freeHdStack();          // the call allocates its own at connect
+  strcpy(_status, "Self-test stopped for call");
+}
+
+void VoiceScreen::selfTestFail(uint8_t err) {
+  g_st_err = err;
+  g_st_phase = ST_ERROR;
+  _st_pending_job = ST_JOB_NONE;
+  strcpy(_status, "Self-test failed");
+  ui.requestDraw();
+}
+
+void VoiceScreen::selfTestRecord() {
+  if (g_st_task || g_st_phase == ST_PREP) return;
+  if (!_hwok) {
+    _hwok = es7210_probe();   // retry: I2C can be flaky at boot
+    if (!_hwok) { selfTestFail(ST_ERR_NOMIC); return; }
+  }
+  if (!g_st_pcm)
+    g_st_pcm = (int16_t*)heap_caps_malloc(ST_SAMPLES * sizeof(int16_t),
+                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!g_st_c2)
+    g_st_c2 = (uint8_t*)heap_caps_malloc(ST_MAX_PKTS * ST_PKT_MAX,
+                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!g_st_pcm || !g_st_c2) {
+    stFreeBuffers();
+    selfTestFail(ST_ERR_NOMEM);
+    return;
+  }
+  g_st_have_result = false;
+  stReapCodec2Init();
+  if (!g_c2.ready()) {
+    // Same async init a call uses (c2init task); pollSelfTest launches after
+    if (!startCodec2Init("Preparing codec...")) {
+      selfTestFail(ST_ERR_CODEC_RAM);
+      return;
+    }
+    g_st_err = ST_ERR_NONE;
+    g_st_phase = ST_PREP;
+    _st_pending_job = ST_JOB_RECORD;
+    ui.requestDraw();
+    return;
+  }
+  selfTestLaunch(ST_JOB_RECORD);
+}
+
+void VoiceScreen::selfTestLaunch(uint8_t job) {
+  if (g_st_task) return;
+  if (job == ST_JOB_PLAY && (!g_st_pcm || g_st_out_samples <= 0)) return;
+  if (job == ST_JOB_RECORD && (!g_st_pcm || !g_st_c2)) {
+    selfTestFail(ST_ERR_NOMEM);
+    return;
+  }
+  stReapCodec2Init();
+  if (job == ST_JOB_RECORD && !g_c2.ready()) {
+    selfTestFail(ST_ERR_CODEC);
+    return;
+  }
+  // Same shared large INTERNAL stack the call's c2work / c2dec use
+  if (!ensureHdStack() || !g_hd_stack) {
+    selfTestFail(ST_ERR_STACK);
+    return;
+  }
+  if (!g_st_tcb)
+    g_st_tcb = (StaticTask_t*)heap_caps_malloc(sizeof(StaticTask_t),
+                                               MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!g_st_tcb) {
+    selfTestFail(ST_ERR_STACK);
+    return;
+  }
+
+  g_st_job = job;
+  g_st_abort = false;
+  g_st_stop_rec = false;
+  g_st_done = false;
+  g_st_err = ST_ERR_NONE;
+  g_st_level = 0;
+  g_st_progress = 0;
+  if (job == ST_JOB_RECORD) {
+    g_st_have_result = false;
+    g_st_frames = 0;
+    g_st_out_samples = 0;
+    g_st_npkts = 0;
+    g_st_c2_bytes = 0;
+    g_st_rec_peak = 0;
+  }
+  g_st_phase = (job == ST_JOB_RECORD) ? ST_MIC : ST_PLAY;
+  __sync_synchronize();
+
+  // Pin to the UI's own core: deleting the parked worker from here is then
+  // immediate (never deferred to the idle task), so TCB/stack free is safe.
+  g_st_task = xTaskCreateStaticPinnedToCore(
+      selfTestTask, "c2test", g_hd_stack_bytes / sizeof(StackType_t),
+      nullptr, 1, g_hd_stack, g_st_tcb, xPortGetCoreID());
+  if (!g_st_task) {
+    heap_caps_free(g_st_tcb);
+    g_st_tcb = nullptr;
+    selfTestFail(ST_ERR_TASK);
+    return;
+  }
+  strcpy(_status, job == ST_JOB_RECORD ? "Speak now" : "Playing back");
+  Serial.printf("[voice-test] worker started job=%u stack=%u B\n",
+                (unsigned)job, (unsigned)g_hd_stack_bytes);
+  ui.requestDraw();
+}
+
+void VoiceScreen::pollSelfTest() {
+  if (!_selftest) return;
+
+  // Safety net (normally handled synchronously in handleCallControl)
+  if (hasIncomingCall()) {
+    selfTestEndForCall();
+    ui.requestDraw();
+    return;
+  }
+
+  if (g_st_phase == ST_PREP) {
+    if (g_c2_init_req && g_c2_init_done && !g_c2_task) {
+      stReapCodec2Init();
+      if (g_c2_init_ok && g_c2.ready()) {
+        uint8_t job = _st_pending_job ? _st_pending_job : ST_JOB_RECORD;
+        _st_pending_job = ST_JOB_NONE;
+        selfTestLaunch(job);
+      } else {
+        selfTestFail(ST_ERR_CODEC);
+      }
+    } else if (!g_c2_init_req) {
+      // Init reaped elsewhere
+      if (g_c2.ready()) {
+        _st_pending_job = ST_JOB_NONE;
+        selfTestLaunch(ST_JOB_RECORD);
+      } else {
+        selfTestFail(ST_ERR_CODEC);
+      }
+    }
+  }
+
+  if (stWorkerParked()) {
+    __sync_synchronize();
+    const uint8_t job = g_st_job;
+    const uint8_t err = g_st_err;
+    stReapTask();
+    if (job == ST_JOB_RECORD && g_st_out_samples > 0 &&
+        (err == ST_ERR_NONE || err == ST_ERR_SPK)) {
+      g_st_have_result = true;
+      // Airtime from MeshCore's own estimator at the current radio settings
+      const int bpf = g_c2.bytesPerFrame();
+      uint32_t total = 0, last = 0;
+      for (int p = 0; p < g_st_npkts; p++) {
+        last = ui.mesh ? ui.mesh->estAirtimeMs(stRawLen(g_st_pkt_len[p])) : 0;
+        total += last;
+      }
+      g_st_air_total_ms = total;
+      g_st_air_last_ms = last;
+      g_st_air_full_ms = ui.mesh
+          ? ui.mesh->estAirtimeMs(stRawLen(Codec2Engine::FRAMES_PER_PKT * bpf)) : 0;
+    }
+    if (err == ST_ERR_NONE || err == ST_ERR_SPK) {
+      g_st_phase = ST_DONE;
+      strcpy(_status, err == ST_ERR_SPK ? "Speaker busy - ENTER to retry" : "Done");
+    } else {
+      g_st_phase = ST_ERROR;
+      strcpy(_status, "Self-test failed");
+    }
+    ui.requestDraw();
+  }
+
+  // Live meter / countdown while busy; keep the display awake
+  if (g_st_task || g_st_phase == ST_PREP) {
+    ui.hw.kickActivity();
+    if (millis() - _st_last_draw >= 100) {
+      _st_last_draw = millis();
+      ui.requestDraw();
+    }
+  }
+}
+
+bool VoiceScreen::selfTestKey(uint8_t k) {
+  const bool busy = g_st_task != nullptr || g_st_phase == ST_PREP;
+
+  if (k == '+' || k == '=' || k == ']' || k == '-' || k == '_' || k == '[') {
+    bool up = (k == '+' || k == '=' || k == ']');
+    if (up && g_call_vol < 10) g_call_vol++;
+    if (!up && g_call_vol > 1) g_call_vol--;
+    snprintf(_status, sizeof(_status), "Volume %d/10", g_call_vol);
+    ui.requestDraw();
+    return true;
+  }
+  if (k == 0x0D || k == ' ') {
+    if (g_st_phase == ST_RECORD) {
+      g_st_stop_rec = true;      // keep what we have (min 0.2 s), then encode
+      strcpy(_status, "Stopping early");
+    } else if (!busy) {
+      if (g_st_have_result) selfTestLaunch(ST_JOB_PLAY);
+      else selfTestRecord();
+    }
+    ui.requestDraw();
+    return true;
+  }
+  if (k == 'r' || k == 'R') {
+    if (!busy) selfTestRecord();
+    ui.requestDraw();
+    return true;
+  }
+  // Backspace / Esc / ` fall through to UITask::back() -> leave()
+  return false;
+}
+
+static void stBar(GFXcanvas16& c, int x, int y, int w, int h, int num, int den,
+                  uint16_t col) {
+  c.drawRect(x, y, w, h, C_FG_FAINT);
+  if (den <= 0) return;
+  if (num > den) num = den;
+  if (num < 0) num = 0;
+  int fill = (w - 2) * num / den;
+  if (fill > 0) c.fillRect(x + 1, y + 1, fill, h - 2, col);
+}
+
+// Peak -> 0..60 (dBFS + 60) for a readable meter
+static int stLevelDb60(int peak) {
+  if (peak <= 32) return 0;
+  float db = 20.0f * log10f((float)peak / 32767.0f) + 60.0f;
+  if (db < 0) db = 0;
+  if (db > 60) db = 60;
+  return (int)db;
+}
+
+void VoiceScreen::selfTestDraw(GFXcanvas16& c) {
+  ui.drawStatusBar("Voice self-test");
+  const int left = 12;
+  const int val = 84;
+  int y = STATUS_H + 6;
+  const uint8_t ph = g_st_phase;
+
+  // Big state word
+  const char* word = "READY";
+  uint16_t col = C_FG;
+  switch (ph) {
+    case ST_PREP:   word = "PREPARING"; col = C_YELLOW; break;
+    case ST_MIC:    word = "MIC ON";    col = C_YELLOW; break;
+    case ST_RECORD: word = "RECORDING"; col = C_RED;    break;
+    case ST_ENCODE: word = "ENCODING";  col = C_ORANGE; break;
+    case ST_DECODE: word = "DECODING";  col = C_ORANGE; break;
+    case ST_PLAY:   word = "PLAYING";   col = C_GREEN;  break;
+    case ST_DONE:   word = "DONE";      col = C_GREEN;  break;
+    case ST_ERROR:  word = g_st_err == ST_ERR_NOMIC ? "NO MIC" : "ERROR"; col = C_RED; break;
+    default: break;
+  }
+  c.setTextSize(2);
+  c.setTextColor(col);
+  c.setCursor(left, y);
+  c.print(word);
+  c.setTextSize(1);
+  c.setTextColor(C_FG_DIM);
+  c.setCursor(SCREEN_W - 8 - 9 * 6, y + 4);
+  c.printf("Vol %2d/10", g_call_vol);
+  y += 22;
+
+  c.setTextColor(C_FG);
+  c.setCursor(left, y);
+  {
+    char st[sizeof(_status)];
+    ellipsize(st, sizeof(st), _status);
+    c.print(st);
+  }
+  y += 16;
+
+  const int bar_x = val, bar_w = SCREEN_W - val - 12;
+  switch (ph) {
+    case ST_IDLE:
+      c.setTextColor(C_FG_DIM);
+      c.setCursor(left, y);      c.print("Press Enter to record 3 s, then hear it");
+      c.setCursor(left, y + 12); c.print("back as a call would sound.");
+      c.setCursor(left, y + 30); c.print("Your voice is Codec2 1200 compressed into");
+      c.setCursor(left, y + 42); c.print("the same LoRa-sized packets a call sends,");
+      c.setCursor(left, y + 54); c.print("decoded and played on this speaker.");
+      c.setCursor(left, y + 66); c.print("Nothing is transmitted.");
+      break;
+    case ST_PREP:
+      c.setTextColor(C_FG_DIM);
+      c.setCursor(left, y); c.print("Loading Codec2 (first use after boot)...");
+      break;
+    case ST_MIC:
+      c.setTextColor(C_FG_DIM);
+      c.setCursor(left, y); c.print("Starting microphone...");
+      break;
+    case ST_RECORD: {
+      int done = g_st_progress;
+      uint32_t left_ms = (uint32_t)(ST_FRAMES - done) * Codec2Engine::FRAME_MS;
+      c.setTextColor(C_FG_DIM);
+      c.setCursor(left, y + 2); c.print("Time");
+      stBar(c, bar_x, y, bar_w, 12, done, ST_FRAMES, C_RED);
+      y += 16;
+      c.setTextColor(C_FG);
+      c.setCursor(bar_x, y);
+      c.printf("%u.%u s left - speak now", (unsigned)(left_ms / 1000),
+               (unsigned)((left_ms % 1000) / 100));
+      y += 14;
+      int lv = g_st_level;
+      int db = stLevelDb60(lv);
+      c.setTextColor(C_FG_DIM);
+      c.setCursor(left, y + 2); c.print("Level");
+      stBar(c, bar_x, y, bar_w, 12, db, 60,
+            lv >= 29000 ? C_RED : (db >= 54 ? C_YELLOW : C_GREEN));
+      break;
+    }
+    case ST_ENCODE:
+    case ST_DECODE: {
+      int total = g_st_frames;
+      c.setTextColor(C_FG_DIM);
+      c.setCursor(left, y + 2); c.print(ph == ST_ENCODE ? "Encode" : "Decode");
+      stBar(c, bar_x, y, bar_w, 12, g_st_progress, total, C_ORANGE);
+      break;
+    }
+    case ST_PLAY: {
+      c.setTextColor(C_FG_DIM);
+      c.setCursor(left, y + 2); c.print("Play");
+      stBar(c, bar_x, y, bar_w, 12, g_st_progress,
+            g_st_out_samples / FRAME_SAMPLES_16K, C_GREEN);
+      y += 16;
+      c.setCursor(left, y + 2); c.print("Level");
+      stBar(c, bar_x, y, bar_w, 12, stLevelDb60(g_st_level), 60, C_GREEN);
+      break;
+    }
+    case ST_ERROR: {
+      const char* l1 = "Something went wrong.";
+      const char* l2 = "";
+      switch (g_st_err) {
+        case ST_ERR_NOMIC:     l1 = "ES7210 mic codec not found on I2C.";
+                               l2 = "This T-Deck may have no microphone."; break;
+        case ST_ERR_CODEC:     l1 = "Codec2 init failed.";
+                               l2 = "Try again, or reboot."; break;
+        case ST_ERR_CODEC_RAM: l1 = "Not enough internal RAM to start";
+                               l2 = "Codec2 (needs a 16 KB task stack)."; break;
+        case ST_ERR_NOMEM:     l1 = "Out of memory (PSRAM buffers).";
+                               l2 = "Needs about 100 KB of PSRAM."; break;
+        case ST_ERR_STACK:     l1 = "Not enough internal RAM for the";
+                               l2 = "codec worker (needs ~18-24 KB)."; break;
+        case ST_ERR_TASK:      l1 = "Could not start the codec worker."; break;
+        case ST_ERR_MIC_I2S:   l1 = "Microphone I2S start failed."; break;
+        case ST_ERR_MIC_DATA:  l1 = "Microphone gave no audio data."; break;
+        case ST_ERR_ENCODE:    l1 = "Codec2 produced no packets."; break;
+        default: break;
+      }
+      c.setTextColor(C_RED);
+      c.setCursor(left, y);      c.print(l1);
+      c.setCursor(left, y + 12); c.print(l2);
+      break;
+    }
+    default:
+      break;
+  }
+
+  // Results (kept on screen while replaying)
+  if (g_st_have_result && (ph == ST_DONE || ph == ST_PLAY)) {
+    int ry = (ph == ST_PLAY) ? y + 20 : y;
+    const int frames = g_st_frames;
+    const int raw = frames * FRAME_SAMPLES_16K * (int)sizeof(int16_t);
+    const int c2b = g_st_c2_bytes;
+    const uint32_t ms = (uint32_t)frames * Codec2Engine::FRAME_MS;
+    char a[16], b[16];
+
+    c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Recorded");
+    c.setTextColor(C_FG);     c.setCursor(val, ry);
+    c.printf("%u.%u s  (%d x 40 ms frames)", (unsigned)(ms / 1000),
+             (unsigned)((ms % 1000) / 100), frames);
+    ry += 12;
+    c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Size");
+    c.setTextColor(C_FG);     c.setCursor(val, ry);
+    c.printf("%d.%d KB -> %d bytes", raw / 1000, (raw % 1000) / 100, c2b);
+    if (c2b > 0) c.printf(" (%dx)", raw / c2b);
+    ry += 12;
+    c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("LoRa pkts");
+    c.setTextColor(C_FG);     c.setCursor(val, ry);
+    c.printf("%d  (up to %d frames = %d ms each)", g_st_npkts,
+             Codec2Engine::FRAMES_PER_PKT,
+             Codec2Engine::FRAMES_PER_PKT * Codec2Engine::FRAME_MS);
+    ry += 12;
+    c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Airtime");
+    c.setTextColor(C_FG);     c.setCursor(val, ry);
+    if (g_st_air_total_ms) {
+      stFmtMs(a, sizeof(a), g_st_npkts > 1 ? g_st_air_full_ms : g_st_air_last_ms);
+      stFmtMs(b, sizeof(b), g_st_air_total_ms);
+      c.printf("~%s/pkt, ~%s total", a, b);
+    } else {
+      c.print("n/a");
+    }
+    ry += 12;
+    if (ui.prefs) {
+      c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Radio");
+      c.setTextColor(C_FG);     c.setCursor(val, ry);
+      c.printf("SF%d BW%s CR%d, direct, no ACKs", (int)ui.prefs->sf,
+               StrHelper::ftoa(ui.prefs->bw), (int)ui.prefs->cr);
+      ry += 12;
+    }
+    c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Mic peak");
+    c.setTextColor(g_st_rec_peak < 300 ? C_YELLOW : C_FG);
+    c.setCursor(val, ry);
+    c.printf("%d", g_st_rec_peak);
+    if (g_st_rec_peak < 300) c.print("  very quiet - mic working?");
+  }
+
+  // Help footer
+  const int helpY = SCREEN_H - 36;
+  c.drawFastHLine(0, helpY - 4, SCREEN_W, C_FG_FAINT);
+  c.setTextColor(C_FG_FAINT);
+  c.setCursor(6, helpY);
+  if (ph == ST_RECORD)
+    c.print("ENTER  stop early and play back");
+  else if (g_st_task || ph == ST_PREP)
+    c.print("Working...  BACK cancels");
+  else if (g_st_have_result)
+    c.print("ENTER  play again    R  record again");
+  else
+    c.print("ENTER  record 3 s");
+  c.setCursor(6, helpY + 12);
+  c.print("+/-  volume (as in calls)    BACK  leave");
+}
+
+#endif // MESHDECK_BETA

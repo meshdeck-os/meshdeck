@@ -1081,11 +1081,30 @@ public:
   void endCall(UITask& ui, bool send_end);
   void handleCallControl(UITask& ui, uint8_t ctrl, const char* from_name, float snr,
                          const ContactInfo* from = nullptr);
+
+  // Single-device voice self-test (Settings -> Voice self-test): record ~3 s,
+  // Codec2-encode into call-sized packets, decode, play back. Same screen,
+  // separate mode; an incoming call ends the test and takes over.
+  void openSelfTest() { _selftest = true; }
+  void pollSelfTest();     // UI loop: progress, codec init, worker reaping
 #endif
 
 private:
   bool startCodec2Init(const char* status_while);
   void onConnectedMedia();
+#ifdef MESHDECK_BETA
+  void selfTestEnter();
+  void selfTestLeave();
+  void selfTestDraw(GFXcanvas16& c);
+  bool selfTestKey(uint8_t k);
+  void selfTestRecord();
+  void selfTestLaunch(uint8_t job);
+  void selfTestFail(uint8_t err);
+  void selfTestEndForCall();
+  bool _selftest = false;
+  uint8_t _st_pending_job = 0;   // job to start once Codec2 init finishes
+  uint32_t _st_last_draw = 0;
+#endif
 
   bool _hwok = false;
   bool _auto_invite = false;
