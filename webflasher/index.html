@@ -44,6 +44,7 @@
   code { background: var(--raised); padding: 1px 6px; border-radius: 4px; font-size: 13px; color: var(--green); }
   a { color: var(--accent); }
   .unsupported { display: none; color: var(--orange); font-size: 14px; margin-top: 10px; }
+  .installs { color: var(--green); font-size: 13px; font-weight: 600; margin: 14px 0 2px; }
   footer { color: var(--faint); font-size: 12px; margin-top: 8px; text-align: center; line-height: 1.7; }
 </style>
 </head>
@@ -53,6 +54,8 @@
   <h1>MeshDeck <span>OS</span></h1>
   <p class="sub">Standalone MeshCore firmware for the LilyGo T-Deck &mdash; flash it straight from your browser.</p>
   <span class="tag">T-Deck</span><span class="tag">868 MHz UK/EU</span><span class="tag">MeshCore</span><span class="tag">v1.0.0</span>
+
+  <p class="installs" id="installs" style="display:none"></p>
 
   <div class="btnrow">
     <esp-web-install-button manifest="manifest.json">
@@ -123,5 +126,40 @@
 </footer>
 
 <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+
+<!-- Install counter: counts only COMPLETED flashes (ESP Web Tools "finished"
+     state), not page views. Best-effort via a free no-signup counter; if the
+     service is unreachable the line simply stays hidden and flashing is never
+     affected. No personal data is sent - it only bumps a shared tally. -->
+<script>
+(function () {
+  var BASE = 'https://abacus.jasoncameron.dev', NS = 'meshdeck-os', KEY = 'installs';
+  var el = document.getElementById('installs');
+  function val(d) { return d && (d.value != null ? d.value : d.count); }
+  function show(n) {
+    n = Number(n);
+    if (!n || n < 1) return;                       // hide until there's a real count
+    el.textContent = n.toLocaleString() + (n === 1 ? ' device flashed' : ' devices flashed');
+    el.style.display = 'block';
+  }
+  // Current tally on load (does not increment). A 404 just means no flashes yet.
+  fetch(BASE + '/get/' + NS + '/' + KEY)
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (d) { if (d) show(val(d)); })
+    .catch(function () { /* service down: leave the line hidden */ });
+  // Increment once per completed flash (stable or beta button).
+  function bump() {
+    fetch(BASE + '/hit/' + NS + '/' + KEY)
+      .then(function (r) { return r.json(); })
+      .then(function (d) { show(val(d)); })
+      .catch(function () {});
+  }
+  document.querySelectorAll('esp-web-install-button').forEach(function (btn) {
+    btn.addEventListener('state-changed', function (e) {
+      if (e.detail && String(e.detail.state).toLowerCase() === 'finished') bump();
+    });
+  });
+})();
+</script>
 </body>
 </html>
