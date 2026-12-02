@@ -196,7 +196,14 @@ UITask::UITask(mesh::MainBoard* board, BaseSerialInterface* serial)
   _qr_url[0] = 0;
 }
 
+#ifdef MESHDECK_BETA
+void voiceReserveStackAtBoot();   // VoiceScreen.cpp
+#endif
+
 void UITask::earlyInit() {
+#ifdef MESHDECK_BETA
+  voiceReserveStackAtBoot();      // before radio, BLE and WiFi split internal RAM up
+#endif
   // load settings early (SPIFFS not up yet -> defaults; re-loaded in begin())
   set.magic = DECKSET_MAGIC;
   set.brightness = 255;

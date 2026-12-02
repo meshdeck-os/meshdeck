@@ -144,6 +144,8 @@ static TaskHandle_t  g_dec_task = nullptr;
 // Allocated once at call connect (before small c2rx) so we grab the biggest
 // free block before fragmentation from free/realloc thrash. Never free mid-call.
 static StackType_t*  g_hd_stack = nullptr;
+static bool          g_hd_reserved = false;   // reserved at boot: kept, never freed
+static bool selfTestBusy();                    // defined with the self-test below
 static uint32_t      g_hd_stack_bytes = 0;
 
 // Packet produced by worker, consumed by pollPTT on loopTask
@@ -831,6 +833,10 @@ static void freeCodec2InitStack() {
     Serial.println("[voice] freeCodec2InitStack: skip - c2init still running");
     return;
   }
+  if (g_c2_stack && g_c2_stack == g_hd_stack) {   // borrowed the reserved HD stack
+    g_c2_stack = nullptr;
+    return;
+  }
   if (g_c2_stack) {
     heap_caps_free(g_c2_stack);
     g_c2_stack = nullptr;
@@ -964,7 +970,7 @@ static void freeHdStack() {
     stopDecWorker();
     stopVoiceWorker();
   }
-  if (g_hd_stack) {
+  if (g_hd_stack && !g_hd_reserved) {   // a boot-reserved stack stays for the next call
     Serial.printf("[voice] freeHdStack %u B @ %p\n",
                   (unsigned)g_hd_stack_bytes, (void*)g_hd_stack);
     heap_caps_free(g_hd_stack);
@@ -978,6 +984,10 @@ static void freeHdStack() {
 // Allocate the shared half-duplex stack once. Call at connect (before c2rx)
 // so the largest free INTERNAL block is still intact.
 static bool ensureHdStack() {
+  if (g_c2_task && g_c2_stack && g_c2_stack == g_hd_stack) {
+    Serial.println("[voice] ensureHdStack: codec init is using the reserved stack - defer");
+    return false;
+  }
   if (g_hd_stack && g_hd_stack_bytes >= C2DEC_STACK_MIN)
     return true;
 
@@ -1555,6 +1565,11 @@ bool VoiceScreen::startCodec2Init(const char* status_while) {
   voiceMem("startCodec2Init: before c2init stack");
   // codec2_create is stack-heavy (FFT tables / mode setup); 12 KB can overflow.
   const uint32_t stack_bytes = 16384;
+  if (!g_c2_stack && g_hd_reserved && g_hd_stack && g_hd_stack_bytes >= stack_bytes &&
+      !g_dec_task && !g_voice_task && !selfTestBusy()) {
+    g_c2_stack = g_hd_stack;          // idle boot-reserved stack: no second 16 KB block needed
+    Serial.println("[voice] c2init borrows the reserved HD stack");
+  }
   if (!g_c2_stack)
     g_c2_stack = allocInternalStack(stack_bytes, "c2init");
   if (!g_c2_stack) {
@@ -2716,6 +2731,7 @@ static volatile int     g_st_frames   = 0;       // frames recorded this take
 static volatile bool    g_st_mic_on   = false;   // mic I2S installed by the worker
 static uint8_t          g_st_job      = ST_JOB_NONE;
 static TaskHandle_t     g_st_task     = nullptr;
+static bool selfTestBusy() { return g_st_task != nullptr; }
 static StaticTask_t*    g_st_tcb      = nullptr; // internal heap, only while a task exists
 
 // PSRAM, allocated on first record, freed on leave
@@ -3419,6 +3435,22 @@ void VoiceScreen::selfTestDraw(GFXcanvas16& c) {
     c.print("ENTER  record 3 s");
   c.setCursor(6, helpY + 12);
   c.print("+/-  volume (as in calls)    BACK  leave");
+}
+
+
+// Reserve the half-duplex voice stack once, very early at boot, while internal
+// RAM is still one piece. Later, with Bluetooth and WiFi running, a 20 KB
+// contiguous block plus the 16 KB DMA headroom is rarely left, and calls and
+// the self-test failed with "Not enough internal RAM". The reserved buffer is
+// kept for the life of the device (freeHdStack leaves it alone) and codec
+// setup borrows it while idle, so voice needs no other large internal block.
+void voiceReserveStackAtBoot() {
+  if (g_hd_stack) return;
+  const uint32_t sizes[] = { C2DEC_STACK_PREF, C2DEC_STACK_MIN };
+  for (uint32_t sz : sizes) {
+    g_hd_stack = allocInternalStack(sz, "voice-hd (boot reserve)");
+    if (g_hd_stack) { g_hd_stack_bytes = sz; g_hd_reserved = true; return; }
+  }
 }
 
 #endif // MESHDECK_BETA
