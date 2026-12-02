@@ -145,6 +145,8 @@ static TaskHandle_t  g_dec_task = nullptr;
 // free block before fragmentation from free/realloc thrash. Never free mid-call.
 static StackType_t*  g_hd_stack = nullptr;
 static bool          g_hd_reserved = false;   // reserved at boot: kept, never freed
+static int           g_mic_err = 0;           // last i2s_driver_install error (self-test shows it)
+static uint32_t      g_mic_dma_free = 0, g_mic_dma_big = 0;   // DMA-capable internal RAM at that moment
 static bool selfTestBusy();                    // defined with the self-test below
 static uint32_t      g_hd_stack_bytes = 0;
 
@@ -1473,7 +1475,11 @@ static bool mic_i2s_start() {
 
   esp_err_t err = i2s_driver_install(I2S_NUM_1, &cfg, 0, NULL);
   if (err != ESP_OK) {
-    Serial.printf("[voice] mic i2s_driver_install failed: %d\n", (int)err);
+    g_mic_err = (int)err;
+    g_mic_dma_free = heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    g_mic_dma_big  = heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    Serial.printf("[voice] mic i2s_driver_install failed: %d (%s) dma free %u largest %u\n", (int)err,
+                  esp_err_to_name(err), (unsigned)g_mic_dma_free, (unsigned)g_mic_dma_big);
     return false;
   }
 
@@ -3357,7 +3363,13 @@ void VoiceScreen::selfTestDraw(GFXcanvas16& c) {
         case ST_ERR_STACK:     l1 = "Not enough internal RAM for the";
                                l2 = "codec worker (needs ~18-24 KB)."; break;
         case ST_ERR_TASK:      l1 = "Could not start the codec worker."; break;
-        case ST_ERR_MIC_I2S:   l1 = "Microphone I2S start failed."; break;
+        case ST_ERR_MIC_I2S: {
+          static char l2buf[52];
+          snprintf(l2buf, sizeof(l2buf), "%s, DMA %uK free, %uK block",
+                   esp_err_to_name((esp_err_t)g_mic_err), (unsigned)(g_mic_dma_free / 1024),
+                   (unsigned)(g_mic_dma_big / 1024));
+          l1 = "Microphone I2S start failed:"; l2 = l2buf; break;
+        }
         case ST_ERR_MIC_DATA:  l1 = "Microphone gave no audio data."; break;
         case ST_ERR_ENCODE:    l1 = "Codec2 produced no packets."; break;
         default: break;
