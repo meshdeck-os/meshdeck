@@ -53,6 +53,13 @@ bool Codec2Engine::begin() {
   return true;
 }
 
+struct CODEC2* Codec2Engine::createInPsram(int mode) {
+  heap_caps_malloc_extmem_enable(0);          // as in begin()
+  struct CODEC2* c2 = codec2_create(mode);
+  heap_caps_malloc_extmem_enable(16 * 1024);  // restore, as in begin()
+  return c2;
+}
+
 void Codec2Engine::end() {
   if (_c2) {
     codec2_destroy(_c2);

@@ -1101,9 +1101,12 @@ private:
   void selfTestLaunch(uint8_t job);
   void selfTestFail(uint8_t err);
   void selfTestEndForCall();
+  bool selfTestPickMode(int idx);   // Codec2 mode chooser on the results screen
+  void selfTestResults();           // UI side: stats for the mode just coded
   bool _selftest = false;
   uint8_t _st_pending_job = 0;   // job to start once Codec2 init finishes
   uint32_t _st_last_draw = 0;
+  uint8_t _st_sel = 0;           // chosen Codec2 mode (index; set to 1200 on enter)
 #endif
 
   bool _hwok = false;

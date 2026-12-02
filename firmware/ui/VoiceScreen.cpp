@@ -2108,6 +2108,8 @@ bool VoiceScreen::nav(NavEvent e) {
   if (e == NAV_SELECT) {
     return key(0x0D);
   }
+  if (_selftest && (e == NAV_LEFT || e == NAV_RIGHT))   // Codec2 mode chooser
+    return selfTestPickMode((int)_st_sel + (e == NAV_RIGHT ? 1 : -1));
   if (e == NAV_UP) {
     if (g_call_vol < 10) g_call_vol++;
     snprintf(_status, sizeof(_status), "Volume %d/10", g_call_vol);
@@ -2704,6 +2706,18 @@ void VoiceScreen::onTargetAdvert(const ContactInfo& contact) {
 // Nothing is transmitted. Work runs on one worker task using the call's
 // shared HD stack (ensureHdStack); the UI only polls volatile progress.
 //
+// Mode chooser: once a recording exists, the same recording can be re-encoded
+// in the other compiled-in Codec2 modes (700C .. 3200) to compare sound and
+// airtime. 1200 (what calls use) always goes through the call's own engine
+// (g_c2, FRAMES_PER_PKT per packet). The other modes use a temporary Codec2
+// instance (state in PSRAM) created and destroyed by the worker for each run,
+// fed through the call's 16 <-> 8 kHz conversion, packed as many whole frames
+// as fit in a call packet's codec payload. Stack (xtensa -fstack-usage plus
+// the VLAs, deepest path): 2400/3200 ~15 KB, 1200/1300/1600 ~17.6 KB, 700C
+// ~18 KB (its decoder's phase synthesis), codec2_create ~12.5 KB. So all but
+// 700C need no more than a call's 1200 decoder; 700C only runs when the HD
+// stack is the full 20 KB boot reserve (normal case), not an 18-19 KB fallback.
+//
 // Task lifetime: the worker parks itself with vTaskSuspend once done (mic
 // and speaker already released). The UI deletes it from the same core while
 // it is suspended, so FreeRTOS frees it immediately and the HD stack / TCB
@@ -2717,13 +2731,39 @@ static constexpr int ST_MAX_PKTS = (ST_FRAMES + Codec2Engine::FRAMES_PER_PKT - 1
                                    Codec2Engine::FRAMES_PER_PKT;         // 4
 static constexpr int ST_PKT_MAX  = Codec2Engine::FRAMES_PER_PKT * 8;     // bpf <= 8 (begin())
 
-enum : uint8_t { ST_JOB_NONE = 0, ST_JOB_RECORD, ST_JOB_PLAY };
+// Mode chooser. A call packet carries at most 164 codec bytes (Codec2Engine.h:
+// sendRequest data_len <= 168, minus the 4-byte voice header).
+static constexpr int ST_C2_PAYLOAD_MAX = 164;
+static constexpr int ST_BPF_MAX  = 8;                  // largest frame: 3200 / 1600
+static constexpr int ST_SPF_MAX  = Codec2Engine::PCM8_SAMPLES;   // 320 @ 8 kHz (40 ms)
+// Codec bytes for one take in any mode: 20 ms modes give 2 x ST_FRAMES frames
+static constexpr int ST_C2_BYTES = 2 * ST_FRAMES * ST_BPF_MAX;   // 1200
+static constexpr int ST_PKT_SLOTS =                    // 3200: 150 frames / 20 = 8
+    (2 * ST_FRAMES + ST_C2_PAYLOAD_MAX / ST_BPF_MAX - 1) / (ST_C2_PAYLOAD_MAX / ST_BPF_MAX);
+static_assert(ST_C2_BYTES >= ST_MAX_PKTS * ST_PKT_MAX, "1200 packet layout must fit");
+static_assert(ST_PKT_SLOTS >= ST_MAX_PKTS, "packet length slots");
+
+struct StMode { int c2mode; const char* name; uint32_t min_stack; };
+// Keys 1-6 pick these, left/right steps through them
+static constexpr StMode ST_MODES[] = {
+  { CODEC2_MODE_700C, "700C", C2DEC_STACK_PREF }, { CODEC2_MODE_1200, "1200", 0 },
+  { CODEC2_MODE_1300, "1300", 0 }, { CODEC2_MODE_1600, "1600", 0 },
+  { CODEC2_MODE_2400, "2400", 0 }, { CODEC2_MODE_3200, "3200", 0 },
+};
+static constexpr int ST_NMODES    = sizeof(ST_MODES) / sizeof(ST_MODES[0]);
+static constexpr int ST_MODE_CALL = 1;                 // the mode calls use
+static_assert(ST_MODES[ST_MODE_CALL].c2mode == Codec2Engine::MODE, "calls use 1200");
+
+// RECORD = record, code in the chosen mode, play. RECODE = code the same
+// recording in the chosen mode, play. PLAY = replay the decoded audio.
+enum : uint8_t { ST_JOB_NONE = 0, ST_JOB_RECORD, ST_JOB_PLAY, ST_JOB_RECODE };
 enum : uint8_t {
   ST_IDLE = 0, ST_PREP, ST_MIC, ST_RECORD, ST_ENCODE, ST_DECODE, ST_PLAY, ST_DONE, ST_ERROR
 };
 enum : uint8_t {
   ST_ERR_NONE = 0, ST_ERR_NOMIC, ST_ERR_CODEC, ST_ERR_CODEC_RAM, ST_ERR_NOMEM,
-  ST_ERR_STACK, ST_ERR_TASK, ST_ERR_MIC_I2S, ST_ERR_MIC_DATA, ST_ERR_ENCODE, ST_ERR_SPK
+  ST_ERR_STACK, ST_ERR_TASK, ST_ERR_MIC_I2S, ST_ERR_MIC_DATA, ST_ERR_ENCODE, ST_ERR_SPK,
+  ST_ERR_MODE, ST_ERR_MODE_STACK
 };
 
 static volatile uint8_t g_st_phase    = ST_IDLE;
@@ -2740,18 +2780,31 @@ static TaskHandle_t     g_st_task     = nullptr;
 static bool selfTestBusy() { return g_st_task != nullptr; }
 static StaticTask_t*    g_st_tcb      = nullptr; // internal heap, only while a task exists
 
-// PSRAM, allocated on first record, freed on leave
-static int16_t* g_st_pcm = nullptr;   // mic PCM, then decoded PCM (in place)
-static uint8_t* g_st_c2  = nullptr;   // packets at ST_PKT_MAX stride
+static volatile bool    g_st_take_ok  = false;   // worker -> UI: g_st_pcm holds a recording
+static volatile bool    g_st_coded    = false;   // worker -> UI: g_st_out + results ready
+static volatile int     g_st_prog_total = 0;     // frames to encode / decode (progress bar)
+static uint8_t          g_st_job_mode = ST_MODE_CALL;  // UI -> worker, set before launch only
+static struct CODEC2*   g_st_cx       = nullptr; // worker's temporary instance (non-1200)
 
-// Results: written by the worker before g_st_done, read by the UI after
+// PSRAM, allocated on first record, freed on leave
+static int16_t* g_st_pcm  = nullptr;  // mic PCM (kept, so every mode codes the same take)
+static int16_t* g_st_out  = nullptr;  // decoded PCM of the last coded mode
+static uint8_t* g_st_c2   = nullptr;  // codec bytes (1200: packets at ST_PKT_MAX stride)
+static int16_t* g_st_tmp8 = nullptr;  // one 8 kHz frame (non-1200 modes)
+
+// Results: written by the worker before g_st_coded, read by the UI after
 static int      g_st_out_samples = 0;
 static int      g_st_npkts       = 0;
-static uint16_t g_st_pkt_len[ST_MAX_PKTS];
+static uint16_t g_st_pkt_len[ST_PKT_SLOTS];
 static int      g_st_c2_bytes    = 0;
 static int      g_st_rec_peak    = 0;
+static uint8_t  g_st_res_mode    = ST_MODE_CALL;  // index into ST_MODES
+static int      g_st_res_spf = 0, g_st_res_bpf = 0, g_st_res_bits = 0;
+static int      g_st_res_fpp = 0, g_st_res_frames = 0;  // frames per packet / in the take
+// UI side, from the results above
 static bool     g_st_have_result = false;
-static uint32_t g_st_air_full_ms = 0, g_st_air_total_ms = 0, g_st_air_last_ms = 0;
+static uint32_t g_st_air_full_ms = 0, g_st_air_total_ms = 0;
+static uint32_t g_st_air_per_s_ms = 0;   // airtime per second of speech
 
 // -- worker side ---------------------------------------------------------
 
@@ -2804,6 +2857,7 @@ static bool stRecord() {
     g_st_err = ST_ERR_MIC_DATA;
     return false;
   }
+  g_st_take_ok = true;
   return true;
 }
 
@@ -2821,35 +2875,40 @@ static bool stTakePacket() {
   return true;
 }
 
-static bool stCode() {
+// 1200: the call's own engine and packet sequence
+static bool stCodeCall() {
   if (!g_c2.ready()) {
     g_st_err = ST_ERR_CODEC;
     return false;
   }
   // Encode: 40 ms frames, a packet every FRAMES_PER_PKT, final partial via
   // flush() - the same sequence the call's c2work task uses.
-  g_st_phase = ST_ENCODE;
-  g_st_progress = 0;
-  g_c2.clearPacket();
   const int frames = g_st_frames;
+  g_st_prog_total = frames;
+  g_st_progress = 0;
+  g_st_phase = ST_ENCODE;
+  g_c2.clearPacket();
   for (int f = 0; f < frames && !g_st_abort; f++) {
     if (g_c2.encode16k(g_st_pcm + f * FRAME_SAMPLES_16K, FRAME_SAMPLES_16K)) {
-      if (!stTakePacket()) return false;
+      if (!stTakePacket()) { g_c2.clearPacket(); return false; }
     }
     g_st_progress = f + 1;
     if ((f & 3) == 3) vTaskDelay(1);
   }
-  if (g_st_abort) return false;
-  if (g_c2.flush() && !stTakePacket()) return false;
+  // Never leave a partial packet in the call's engine (a mode switch aborts here)
+  if (g_st_abort || (g_c2.flush() && !stTakePacket())) {
+    g_c2.clearPacket();
+    return false;
+  }
   g_c2.clearPacket();
 
-  // Decode each packet as the receiver would, in place over the mic PCM
-  g_st_phase = ST_DECODE;
+  // Decode each packet as the receiver would (the recording stays intact)
   g_st_progress = 0;
+  g_st_phase = ST_DECODE;
   int out = 0;
   for (int p = 0; p < g_st_npkts && !g_st_abort; p++) {
     int n = g_c2.decodePacket(g_st_c2 + p * ST_PKT_MAX, g_st_pkt_len[p],
-                              g_st_pcm + out, (size_t)(ST_SAMPLES - out));
+                              g_st_out + out, (size_t)(ST_SAMPLES - out));
     if (n > 0) out += n;
     g_st_progress = out / FRAME_SAMPLES_16K;
     vTaskDelay(1);
@@ -2862,14 +2921,100 @@ static bool stCode() {
     g_st_err = ST_ERR_ENCODE;
     return false;
   }
+  g_st_res_spf    = Codec2Engine::PCM8_SAMPLES;
+  g_st_res_bpf    = g_c2.bytesPerFrame();
+  g_st_res_bits   = g_c2.bitsPerFrame();
+  g_st_res_fpp    = Codec2Engine::FRAMES_PER_PKT;
+  g_st_res_frames = frames;
   return true;
+}
+
+// Any other compiled-in mode: a temporary instance, frames of 160 (20 ms) or
+// 320 (40 ms) samples at 8 kHz, as many whole frames per packet as fit in
+// ST_C2_PAYLOAD_MAX. Frame bytes are stored back to back; packets are only
+// counted (for airtime), decoding goes frame by frame like decodePacket.
+static bool stCodeOther(int idx) {
+  const StMode& m = ST_MODES[idx];
+  g_st_prog_total = 0;
+  g_st_progress = 0;
+  g_st_phase = ST_ENCODE;
+  g_st_cx = Codec2Engine::createInPsram(m.c2mode);
+  struct CODEC2* c2 = g_st_cx;
+  if (!c2) {
+    Serial.printf("[voice-test] codec2_create(%s) failed\n", m.name);
+    g_st_err = ST_ERR_MODE;
+    return false;
+  }
+  const int spf  = codec2_samples_per_frame(c2);
+  const int bpf  = codec2_bytes_per_frame(c2);
+  const int bits = codec2_bits_per_frame(c2);
+  const int n16  = spf * 2;                                // 16 kHz samples per frame
+  const int nfr  = (spf > 0) ? g_st_frames * FRAME_SAMPLES_16K / n16 : 0;
+  bool ok = (spf == ST_SPF_MAX || spf == ST_SPF_MAX / 2) && bpf > 0 && bpf <= ST_BPF_MAX &&
+            nfr > 0 && nfr * bpf <= ST_C2_BYTES && nfr * n16 <= ST_SAMPLES;
+  const int fpp = ok ? ST_C2_PAYLOAD_MAX / bpf : 1;
+  const int npk = ok ? (nfr + fpp - 1) / fpp : 0;
+  if (ok && npk > ST_PKT_SLOTS) ok = false;
+  if (!ok) {
+    Serial.printf("[voice-test] %s: bad sizes spf=%d bpf=%d frames=%d\n", m.name, spf, bpf, nfr);
+    g_st_err = ST_ERR_MODE;
+  }
+  if (ok) {
+    g_st_prog_total = nfr;
+    for (int f = 0; f < nfr && !g_st_abort; f++) {
+      Codec2Engine::downsample16to8(g_st_pcm + f * n16, n16, g_st_tmp8);
+      codec2_encode(c2, g_st_c2 + f * bpf, g_st_tmp8);
+      g_st_progress = f + 1;
+      if ((f & 3) == 3) vTaskDelay(1);
+    }
+    g_st_npkts = npk;
+    for (int p = 0; p < npk; p++) {
+      int fr = nfr - p * fpp;
+      if (fr > fpp) fr = fpp;
+      g_st_pkt_len[p] = (uint16_t)(fr * bpf);
+    }
+    g_st_c2_bytes = nfr * bpf;
+
+    g_st_progress = 0;
+    g_st_phase = ST_DECODE;
+    for (int f = 0; f < nfr && !g_st_abort; f++) {
+      codec2_decode(c2, g_st_tmp8, g_st_c2 + f * bpf);
+      Codec2Engine::upsample8to16(g_st_tmp8, spf, g_st_out + f * n16);
+      g_st_progress = f + 1;
+      if ((f & 3) == 3) vTaskDelay(1);
+    }
+    g_st_out_samples = g_st_abort ? 0 : nfr * n16;
+    Serial.printf("[voice-test] %s: %d x %d ms frames -> %d pkts %d B (%d/pkt) stack_hwm=%u\n",
+                  m.name, nfr, spf / 8, npk, g_st_c2_bytes, fpp,
+                  (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+  }
+  g_st_cx = nullptr;
+  codec2_destroy(c2);
+  if (!ok || g_st_abort) return false;
+  g_st_res_spf    = spf;
+  g_st_res_bpf    = bpf;
+  g_st_res_bits   = bits;
+  g_st_res_fpp    = fpp;
+  g_st_res_frames = nfr;
+  return true;
+}
+
+static bool stCodeMode(uint8_t idx) {
+  if (idx >= ST_NMODES) idx = ST_MODE_CALL;
+  g_st_res_mode = idx;
+  const bool ok = (idx == ST_MODE_CALL) ? stCodeCall() : stCodeOther(idx);
+  if (ok) {
+    __sync_synchronize();   // results visible before the flag
+    g_st_coded = true;
+  }
+  return ok;
 }
 
 static void stPlay() {
   g_st_phase = ST_PLAY;
   g_st_progress = 0;
   const int n = g_st_out_samples;
-  if (n <= 0 || !g_st_pcm) return;
+  if (n <= 0 || !g_st_out) return;
 
   // A UI beep (DeckHW::i2sTone) can hold I2S0 for a moment - retry briefly.
   bool spk = false;
@@ -2884,8 +3029,8 @@ static void stPlay() {
   int f = 0;
   for (int off = 0; off + FRAME_SAMPLES_16K <= n && !g_st_abort;
        off += FRAME_SAMPLES_16K, f++) {
-    g_st_level = pcm_peak(g_st_pcm + off, FRAME_SAMPLES_16K);
-    spk_write_mono(g_st_pcm + off, FRAME_SAMPLES_16K);
+    g_st_level = pcm_peak(g_st_out + off, FRAME_SAMPLES_16K);
+    spk_write_mono(g_st_out + off, FRAME_SAMPLES_16K);
     g_st_progress = f + 1;
     if ((f & 15) == 15) vTaskDelay(1);
   }
@@ -2900,7 +3045,9 @@ static void stPlay() {
 
 static void selfTestTask(void* /*param*/) {
   bool ok = true;
-  if (g_st_job == ST_JOB_RECORD) ok = stRecord() && stCode();
+  if (g_st_job == ST_JOB_RECORD) ok = stRecord();
+  if (ok && (g_st_job == ST_JOB_RECORD || g_st_job == ST_JOB_RECODE))
+    ok = stCodeMode(g_st_job_mode);
   if (ok && !g_st_abort) stPlay();
   // Belt and braces: never leave a driver installed behind us
   if (g_st_mic_on) {
@@ -2964,14 +3111,23 @@ static void stopSelfTestWorker() {
       g_st_mic_on = false;
     }
     spk_i2s_stop();
+    if (g_st_cx) {                          // killed mid-way through another mode
+      codec2_destroy(g_st_cx);
+      g_st_cx = nullptr;
+    }
+    heap_caps_malloc_extmem_enable(16 * 1024);   // in case it died inside createInPsram
   }
   g_st_abort = false;
   g_st_level = 0;
 }
 
 static void stFreeBuffers() {
-  if (g_st_pcm) { heap_caps_free(g_st_pcm); g_st_pcm = nullptr; }
-  if (g_st_c2)  { heap_caps_free(g_st_c2);  g_st_c2  = nullptr; }
+  if (g_st_pcm)  { heap_caps_free(g_st_pcm);  g_st_pcm  = nullptr; }
+  if (g_st_out)  { heap_caps_free(g_st_out);  g_st_out  = nullptr; }
+  if (g_st_c2)   { heap_caps_free(g_st_c2);   g_st_c2   = nullptr; }
+  if (g_st_tmp8) { heap_caps_free(g_st_tmp8); g_st_tmp8 = nullptr; }
+  g_st_take_ok = false;
+  g_st_coded = false;
   g_st_have_result = false;
   g_st_out_samples = 0;
   g_st_npkts = 0;
@@ -3003,6 +3159,7 @@ static void stFmtMs(char* b, size_t n, uint32_t ms) {
 void VoiceScreen::selfTestEnter() {
   _st_pending_job = ST_JOB_NONE;
   _st_last_draw = 0;
+  _st_sel = ST_MODE_CALL;
   g_st_have_result = false;
   g_st_err = _hwok ? ST_ERR_NONE : ST_ERR_NOMIC;
   g_st_phase = _hwok ? ST_IDLE : ST_ERROR;
@@ -3045,14 +3202,21 @@ void VoiceScreen::selfTestRecord() {
   if (!g_st_pcm)
     g_st_pcm = (int16_t*)heap_caps_malloc(ST_SAMPLES * sizeof(int16_t),
                                           MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!g_st_out)
+    g_st_out = (int16_t*)heap_caps_malloc(ST_SAMPLES * sizeof(int16_t),
+                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!g_st_c2)
-    g_st_c2 = (uint8_t*)heap_caps_malloc(ST_MAX_PKTS * ST_PKT_MAX,
-                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (!g_st_pcm || !g_st_c2) {
+    g_st_c2 = (uint8_t*)heap_caps_malloc(ST_C2_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!g_st_tmp8)
+    g_st_tmp8 = (int16_t*)heap_caps_malloc(ST_SPF_MAX * sizeof(int16_t),
+                                           MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!g_st_pcm || !g_st_out || !g_st_c2 || !g_st_tmp8) {
     stFreeBuffers();
     selfTestFail(ST_ERR_NOMEM);
     return;
   }
+  g_st_take_ok = false;        // a new take replaces the old one
+  g_st_coded = false;
   g_st_have_result = false;
   stReapCodec2Init();
   if (!g_c2.ready()) {
@@ -3072,19 +3236,28 @@ void VoiceScreen::selfTestRecord() {
 
 void VoiceScreen::selfTestLaunch(uint8_t job) {
   if (g_st_task) return;
-  if (job == ST_JOB_PLAY && (!g_st_pcm || g_st_out_samples <= 0)) return;
-  if (job == ST_JOB_RECORD && (!g_st_pcm || !g_st_c2)) {
+  if (job == ST_JOB_PLAY && (!g_st_out || g_st_out_samples <= 0)) return;
+  if (job == ST_JOB_RECODE && (!g_st_take_ok || g_st_frames <= 0)) return;
+  if ((job == ST_JOB_RECORD || job == ST_JOB_RECODE) &&
+      (!g_st_pcm || !g_st_out || !g_st_c2 || !g_st_tmp8)) {
     selfTestFail(ST_ERR_NOMEM);
     return;
   }
   stReapCodec2Init();
-  if (job == ST_JOB_RECORD && !g_c2.ready()) {
+  if ((job == ST_JOB_RECORD || (job == ST_JOB_RECODE && _st_sel == ST_MODE_CALL)) &&
+      !g_c2.ready()) {
     selfTestFail(ST_ERR_CODEC);
     return;
   }
   // Same shared large INTERNAL stack the call's c2work / c2dec use
   if (!ensureHdStack() || !g_hd_stack) {
     selfTestFail(ST_ERR_STACK);
+    return;
+  }
+  if ((job == ST_JOB_RECORD || job == ST_JOB_RECODE) &&
+      g_hd_stack_bytes < ST_MODES[_st_sel].min_stack) {
+    g_st_job_mode = _st_sel;     // for the error text
+    selfTestFail(ST_ERR_MODE_STACK);
     return;
   }
   if (!g_st_tcb)
@@ -3103,14 +3276,20 @@ void VoiceScreen::selfTestLaunch(uint8_t job) {
   g_st_level = 0;
   g_st_progress = 0;
   if (job == ST_JOB_RECORD) {
-    g_st_have_result = false;
+    g_st_take_ok = false;
     g_st_frames = 0;
+    g_st_rec_peak = 0;
+  }
+  if (job == ST_JOB_RECORD || job == ST_JOB_RECODE) {
+    g_st_job_mode = _st_sel;     // the worker codes in this mode
+    g_st_coded = false;
+    g_st_have_result = false;
     g_st_out_samples = 0;
     g_st_npkts = 0;
     g_st_c2_bytes = 0;
-    g_st_rec_peak = 0;
+    g_st_prog_total = 0;
   }
-  g_st_phase = (job == ST_JOB_RECORD) ? ST_MIC : ST_PLAY;
+  g_st_phase = (job == ST_JOB_RECORD) ? ST_MIC : (job == ST_JOB_RECODE) ? ST_ENCODE : ST_PLAY;
   __sync_synchronize();
 
   // Pin to the UI's own core: deleting the parked worker from here is then
@@ -3124,7 +3303,11 @@ void VoiceScreen::selfTestLaunch(uint8_t job) {
     selfTestFail(ST_ERR_TASK);
     return;
   }
-  strcpy(_status, job == ST_JOB_RECORD ? "Speak now" : "Playing back");
+  if (job == ST_JOB_RECODE)
+    snprintf(_status, sizeof(_status), "Codec2 %s%s", ST_MODES[_st_sel].name,
+             _st_sel == ST_MODE_CALL ? " (calls)" : "");
+  else
+    strcpy(_status, job == ST_JOB_RECORD ? "Speak now" : "Playing back");
   Serial.printf("[voice-test] worker started job=%u stack=%u B\n",
                 (unsigned)job, (unsigned)g_hd_stack_bytes);
   ui.requestDraw();
@@ -3161,27 +3344,26 @@ void VoiceScreen::pollSelfTest() {
     }
   }
 
+  // Results show as soon as the mode is coded (also while it plays)
+  if (g_st_coded && !g_st_have_result) selfTestResults();
+
   if (stWorkerParked()) {
     __sync_synchronize();
-    const uint8_t job = g_st_job;
     const uint8_t err = g_st_err;
     stReapTask();
-    if (job == ST_JOB_RECORD && g_st_out_samples > 0 &&
-        (err == ST_ERR_NONE || err == ST_ERR_SPK)) {
-      g_st_have_result = true;
-      // Airtime from MeshCore's own estimator at the current radio settings
-      const int bpf = g_c2.bytesPerFrame();
-      uint32_t total = 0, last = 0;
-      for (int p = 0; p < g_st_npkts; p++) {
-        last = ui.mesh ? ui.mesh->estAirtimeMs(stRawLen(g_st_pkt_len[p])) : 0;
-        total += last;
+    if (g_st_coded && !g_st_have_result) selfTestResults();
+    const bool ok = (err == ST_ERR_NONE || err == ST_ERR_SPK);
+    if (_st_pending_job == ST_JOB_RECODE) {
+      // A mode was picked while busy: the worker stopped, now code that mode
+      _st_pending_job = ST_JOB_NONE;
+      if (ok && g_st_take_ok) {
+        selfTestLaunch(ST_JOB_RECODE);
+        if (g_st_task) return;
       }
-      g_st_air_total_ms = total;
-      g_st_air_last_ms = last;
-      g_st_air_full_ms = ui.mesh
-          ? ui.mesh->estAirtimeMs(stRawLen(Codec2Engine::FRAMES_PER_PKT * bpf)) : 0;
     }
-    if (err == ST_ERR_NONE || err == ST_ERR_SPK) {
+    if (g_st_phase == ST_ERROR) {
+      // selfTestLaunch above failed and already says why
+    } else if (ok) {
       g_st_phase = ST_DONE;
       strcpy(_status, err == ST_ERR_SPK ? "Speaker busy - ENTER to retry" : "Done");
     } else {
@@ -3201,8 +3383,58 @@ void VoiceScreen::pollSelfTest() {
   }
 }
 
+// UI loop, once per coded mode: airtime from MeshCore's own estimator at the
+// current radio settings (direct, no ACKs), for a full packet of this mode,
+// for each packet of this take, and per second of speech.
+void VoiceScreen::selfTestResults() {
+  __sync_synchronize();
+  const int fms = g_st_res_spf / 8;                       // 20 or 40 ms
+  const int fpp = g_st_res_fpp, bpf = g_st_res_bpf;
+  uint32_t total = 0;
+  for (int p = 0; p < g_st_npkts && p < ST_PKT_SLOTS; p++)
+    total += ui.mesh ? ui.mesh->estAirtimeMs(stRawLen(g_st_pkt_len[p])) : 0;
+  g_st_air_total_ms = total;
+  g_st_air_full_ms = ui.mesh ? ui.mesh->estAirtimeMs(stRawLen(fpp * bpf)) : 0;
+  g_st_air_per_s_ms = (fpp > 0 && fms > 0)
+      ? (uint32_t)((uint64_t)g_st_air_full_ms * 1000 / (uint32_t)(fpp * fms)) : 0;
+  g_st_have_result = true;
+  Serial.printf("[voice-test] %s: %d bit/s, %d B/frame, %d frames/pkt, air %u ms/pkt, "
+                "%u ms per s of speech\n", ST_MODES[g_st_res_mode].name,
+                fms ? g_st_res_bits * 1000 / fms : 0, bpf, fpp,
+                (unsigned)g_st_air_full_ms, (unsigned)g_st_air_per_s_ms);
+  ui.requestDraw();
+}
+
+// Pick a Codec2 mode on the results screen: re-code the same recording in it
+// and play it. If the worker is busy coding or playing, stop it; pollSelfTest
+// starts the new mode once it has parked.
+bool VoiceScreen::selfTestPickMode(int idx) {
+  if (!_selftest || idx < 0 || idx >= ST_NMODES) return true;   // ends: no wrap
+  if (!g_st_take_ok || !g_st_pcm) {
+    strcpy(_status, "Record first (ENTER), then pick a mode");
+    ui.requestDraw();
+    return true;
+  }
+  const uint8_t ph = g_st_phase;
+  if (ph == ST_PREP || ph == ST_MIC || ph == ST_RECORD) return true;
+  if (idx == _st_sel && g_st_have_result && g_st_res_mode == idx) return true;
+  _st_sel = (uint8_t)idx;
+  snprintf(_status, sizeof(_status), "Codec2 %s%s", ST_MODES[idx].name,
+           idx == ST_MODE_CALL ? " (calls)" : " (calls use 1200)");
+  if (g_st_task) {
+    _st_pending_job = ST_JOB_RECODE;
+    g_st_abort = true;
+  } else {
+    selfTestLaunch(ST_JOB_RECODE);
+  }
+  ui.requestDraw();
+  return true;
+}
+
 bool VoiceScreen::selfTestKey(uint8_t k) {
   const bool busy = g_st_task != nullptr || g_st_phase == ST_PREP;
+
+  if (k >= '1' && k < '1' + ST_NMODES) return selfTestPickMode(k - '1');
 
   if (k == '+' || k == '=' || k == ']' || k == '-' || k == '_' || k == '[') {
     bool up = (k == '+' || k == '=' || k == ']');
@@ -3217,7 +3449,9 @@ bool VoiceScreen::selfTestKey(uint8_t k) {
       g_st_stop_rec = true;      // keep what we have (min 0.2 s), then encode
       strcpy(_status, "Stopping early");
     } else if (!busy) {
-      if (g_st_have_result) selfTestLaunch(ST_JOB_PLAY);
+      if (g_st_take_ok && g_st_pcm && (!g_st_have_result || g_st_res_mode != _st_sel))
+        selfTestLaunch(ST_JOB_RECODE);          // chosen mode not coded yet (or failed)
+      else if (g_st_have_result) selfTestLaunch(ST_JOB_PLAY);
       else selfTestRecord();
     }
     ui.requestDraw();
@@ -3301,6 +3535,8 @@ void VoiceScreen::selfTestDraw(GFXcanvas16& c) {
       c.setCursor(left, y + 42); c.print("the same LoRa-sized packets a call sends,");
       c.setCursor(left, y + 54); c.print("decoded and played on this speaker.");
       c.setCursor(left, y + 66); c.print("Nothing is transmitted.");
+      c.setCursor(left, y + 84); c.print("Then left/right or 1-6 replays the same");
+      c.setCursor(left, y + 96); c.print("take in other Codec2 modes, with airtime.");
       break;
     case ST_PREP:
       c.setTextColor(C_FG_DIM);
@@ -3332,10 +3568,12 @@ void VoiceScreen::selfTestDraw(GFXcanvas16& c) {
     }
     case ST_ENCODE:
     case ST_DECODE: {
-      int total = g_st_frames;
+      int total = g_st_prog_total;
       c.setTextColor(C_FG_DIM);
       c.setCursor(left, y + 2); c.print(ph == ST_ENCODE ? "Encode" : "Decode");
       stBar(c, bar_x, y, bar_w, 12, g_st_progress, total, C_ORANGE);
+      c.setCursor(bar_x, y + 16);
+      c.printf("Codec2 %s", ST_MODES[g_st_job_mode < ST_NMODES ? g_st_job_mode : ST_MODE_CALL].name);
       break;
     }
     case ST_PLAY: {
@@ -3359,7 +3597,7 @@ void VoiceScreen::selfTestDraw(GFXcanvas16& c) {
         case ST_ERR_CODEC_RAM: l1 = "Not enough internal RAM to start";
                                l2 = "Codec2 (needs a 16 KB task stack)."; break;
         case ST_ERR_NOMEM:     l1 = "Out of memory (PSRAM buffers).";
-                               l2 = "Needs about 100 KB of PSRAM."; break;
+                               l2 = "Needs about 200 KB of PSRAM."; break;
         case ST_ERR_STACK:     l1 = "Not enough internal RAM for the";
                                l2 = "codec worker (needs ~18-24 KB)."; break;
         case ST_ERR_TASK:      l1 = "Could not start the codec worker."; break;
@@ -3372,6 +3610,21 @@ void VoiceScreen::selfTestDraw(GFXcanvas16& c) {
         }
         case ST_ERR_MIC_DATA:  l1 = "Microphone gave no audio data."; break;
         case ST_ERR_ENCODE:    l1 = "Codec2 produced no packets."; break;
+        case ST_ERR_MODE: {
+          static char l1buf[40];
+          snprintf(l1buf, sizeof(l1buf), "Codec2 %s could not start",
+                   ST_MODES[g_st_job_mode < ST_NMODES ? g_st_job_mode : ST_MODE_CALL].name);
+          l1 = l1buf; l2 = "(not built in, or out of memory)."; break;
+        }
+        case ST_ERR_MODE_STACK: {
+          const StMode& sm = ST_MODES[g_st_job_mode < ST_NMODES ? g_st_job_mode : ST_MODE_CALL];
+          static char l1buf[44], l2buf[44];
+          snprintf(l1buf, sizeof(l1buf), "%s needs the %u KB codec stack;", sm.name,
+                   (unsigned)(sm.min_stack / 1024));
+          snprintf(l2buf, sizeof(l2buf), "this boot only got %u KB. Try another.",
+                   (unsigned)(g_hd_stack_bytes / 1024));
+          l1 = l1buf; l2 = l2buf; break;
+        }
         default: break;
       }
       c.setTextColor(C_RED);
@@ -3383,53 +3636,117 @@ void VoiceScreen::selfTestDraw(GFXcanvas16& c) {
       break;
   }
 
-  // Results (kept on screen while replaying)
+  // Results for the coded mode (kept on screen while it plays). Rows go in
+  // order of importance and stop above the footer (PLAY has two bars above).
   if (g_st_have_result && (ph == ST_DONE || ph == ST_PLAY)) {
     int ry = (ph == ST_PLAY) ? y + 20 : y;
-    const int frames = g_st_frames;
-    const int raw = frames * FRAME_SAMPLES_16K * (int)sizeof(int16_t);
-    const int c2b = g_st_c2_bytes;
-    const uint32_t ms = (uint32_t)frames * Codec2Engine::FRAME_MS;
+    const int ry_max = SCREEN_H - 36 - 4 - 10;   // last row clear of the footer rule
+    const int rm = g_st_res_mode < ST_NMODES ? g_st_res_mode : ST_MODE_CALL;
+    const int fms = g_st_res_spf / 8 > 0 ? g_st_res_spf / 8 : 40;   // 20 or 40 ms
+    const int fpp = g_st_res_fpp > 0 ? g_st_res_fpp : 1;
+    const int nfr = g_st_res_frames;
+    const uint32_t pkt_ms = (uint32_t)fpp * fms;          // speech per full packet
     char a[16], b[16];
 
-    c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Recorded");
-    c.setTextColor(C_FG);     c.setCursor(val, ry);
-    c.printf("%u.%u s  (%d x 40 ms frames)", (unsigned)(ms / 1000),
-             (unsigned)((ms % 1000) / 100), frames);
-    ry += 12;
-    c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Size");
-    c.setTextColor(C_FG);     c.setCursor(val, ry);
-    c.printf("%d.%d KB -> %d bytes", raw / 1000, (raw % 1000) / 100, c2b);
-    if (c2b > 0) c.printf(" (%dx)", raw / c2b);
-    ry += 12;
-    c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("LoRa pkts");
-    c.setTextColor(C_FG);     c.setCursor(val, ry);
-    c.printf("%d  (up to %d frames = %d ms each)", g_st_npkts,
-             Codec2Engine::FRAMES_PER_PKT,
-             Codec2Engine::FRAMES_PER_PKT * Codec2Engine::FRAME_MS);
-    ry += 12;
-    c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Airtime");
-    c.setTextColor(C_FG);     c.setCursor(val, ry);
-    if (g_st_air_total_ms) {
-      stFmtMs(a, sizeof(a), g_st_npkts > 1 ? g_st_air_full_ms : g_st_air_last_ms);
-      stFmtMs(b, sizeof(b), g_st_air_total_ms);
-      c.printf("~%s/pkt, ~%s total", a, b);
-    } else {
-      c.print("n/a");
+    // Mode chooser: chosen one highlighted
+    c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Mode");
+    for (int i = 0; i < ST_NMODES; i++) {
+      const int mx = val + i * 30;
+      if (i == _st_sel) {
+        c.fillRect(mx - 3, ry - 2, 4 * 6 + 5, 11, C_ACCENT_DK);
+        c.setTextColor(C_FG);
+      } else {
+        c.setTextColor(C_FG_DIM);
+      }
+      c.setCursor(mx, ry);
+      c.print(ST_MODES[i].name);
     }
     ry += 12;
-    if (ui.prefs) {
+
+    if (ry <= ry_max) {
+      c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Rate");
+      c.setTextColor(C_FG);     c.setCursor(val, ry);
+      c.printf("%d bit/s, %d B/s of speech%s", g_st_res_bits * 1000 / fms,
+               g_st_res_bpf * 1000 / fms, rm == ST_MODE_CALL ? " (calls)" : "");
+    }
+    ry += 12;
+    if (ry <= ry_max) {
+      const uint32_t pps = (100000u + pkt_ms / 2) / pkt_ms;   // packets/s x 100
+      c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Packets");
+      c.setTextColor(C_FG);     c.setCursor(val, ry);
+      c.printf("%d x %d ms = %u.%02u s/pkt, %u.%02u pkt/s", fpp, fms,
+               (unsigned)(pkt_ms / 1000), (unsigned)((pkt_ms % 1000) / 10),
+               (unsigned)(pps / 100), (unsigned)(pps % 100));
+    }
+    ry += 12;
+    const uint32_t aps = g_st_air_per_s_ms;
+    if (ry <= ry_max) {
+      c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Airtime");
+      c.setTextColor(C_FG);     c.setCursor(val, ry);
+      if (g_st_air_full_ms) {
+        stFmtMs(a, sizeof(a), g_st_air_full_ms);
+        c.printf("~%s/pkt, ~%u.%02u s per s of speech", a, (unsigned)(aps / 1000),
+                 (unsigned)((aps % 1000) / 10));
+      } else {
+        c.print("n/a");
+      }
+    }
+    ry += 12;
+    if (ry <= ry_max) {
+      // < 0.8 s of air per 1 s of speech leaves room for ACKs and the reply
+      const char* v = "n/a (no radio)";
+      uint16_t vc = C_FG_DIM;
+      if (g_st_air_full_ms) {
+        if (aps < 800)        { v = "fits a live call"; vc = C_GREEN; }
+        else if (aps <= 1000) { v = "tight";            vc = C_YELLOW; }
+        else { v = "too slow for live calls - voice notes only"; vc = C_RED; }
+      }
+      c.setTextColor(vc); c.setCursor(left, ry);
+      c.printf("Verdict: %s", v);
+    }
+    ry += 12;
+    if (ui.prefs && ry <= ry_max) {
       c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Radio");
       c.setTextColor(C_FG);     c.setCursor(val, ry);
       c.printf("SF%d BW%s CR%d, direct, no ACKs", (int)ui.prefs->sf,
                StrHelper::ftoa(ui.prefs->bw), (int)ui.prefs->cr);
-      ry += 12;
     }
-    c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Mic peak");
-    c.setTextColor(g_st_rec_peak < 300 ? C_YELLOW : C_FG);
-    c.setCursor(val, ry);
-    c.printf("%d", g_st_rec_peak);
-    if (g_st_rec_peak < 300) c.print("  very quiet - mic working?");
+    if (ui.prefs) ry += 12;
+    if (ry <= ry_max) {
+      const uint32_t ms = (uint32_t)nfr * fms;
+      c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Recorded");
+      c.setTextColor(C_FG);     c.setCursor(val, ry);
+      c.printf("%u.%u s  (%d x %d ms frames)", (unsigned)(ms / 1000),
+               (unsigned)((ms % 1000) / 100), nfr, fms);
+    }
+    ry += 12;
+    if (ry <= ry_max) {
+      const int raw = g_st_frames * FRAME_SAMPLES_16K * (int)sizeof(int16_t);
+      const int c2b = g_st_c2_bytes;
+      c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Size");
+      c.setTextColor(C_FG);     c.setCursor(val, ry);
+      c.printf("%d.%d KB -> %d bytes", raw / 1000, (raw % 1000) / 100, c2b);
+      if (c2b > 0) c.printf(" (%dx)", raw / c2b);
+    }
+    ry += 12;
+    if (ry <= ry_max) {
+      c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("On air");
+      c.setTextColor(C_FG);     c.setCursor(val, ry);
+      if (g_st_air_total_ms) {
+        stFmtMs(b, sizeof(b), g_st_air_total_ms);
+        c.printf("%d pkts, ~%s for this take", g_st_npkts, b);
+      } else {
+        c.printf("%d pkts", g_st_npkts);
+      }
+    }
+    ry += 12;
+    if (ry <= ry_max) {
+      c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Mic peak");
+      c.setTextColor(g_st_rec_peak < 300 ? C_YELLOW : C_FG);
+      c.setCursor(val, ry);
+      c.printf("%d", g_st_rec_peak);
+      if (g_st_rec_peak < 300) c.print("  very quiet - mic working?");
+    }
   }
 
   // Help footer
@@ -3439,10 +3756,12 @@ void VoiceScreen::selfTestDraw(GFXcanvas16& c) {
   c.setCursor(6, helpY);
   if (ph == ST_RECORD)
     c.print("ENTER  stop early and play back");
+  else if ((g_st_task || ph == ST_PREP) && g_st_take_ok)
+    c.print("Working...  </> or 1-6 mode  BACK leave");
   else if (g_st_task || ph == ST_PREP)
     c.print("Working...  BACK cancels");
-  else if (g_st_have_result)
-    c.print("ENTER  play again    R  record again");
+  else if (g_st_take_ok)
+    c.print("ENTER play  R record  </> or 1-6 mode");
   else
     c.print("ENTER  record 3 s");
   c.setCursor(6, helpY + 12);
