@@ -208,6 +208,9 @@ private:
   char   _info_place[24] = {0};
   char   _info_coord[32] = {0};
   uint32_t _info_opened = 0;
+  int    _info_pin = -1;                  // pin under the long-press, -1 = a map spot
+  double _info_lat = 0, _info_lon = 0;    // the long-pressed spot ("Drop pin" puts it here)
+  void   infoPinAction();                 // the card's Drop pin / Open pin button
   MapOverlay _ov;                      // map menu + "set my position" pick mode
   bool zoomBy(int dir);
 };
@@ -411,25 +414,82 @@ private:
   int  _sel = 0;
 };
 
-// SOS beacon. Idle: pick the channel, see the exact message, then press Start.
-// Active: any press stops it.
-class SOSScreen : public Screen {
+// Map pins (#25 phase 2): list, per-pin actions, and the name/type editor.
+// Opened from the map menu ("Pins..."), by dropping a pin, or by long-pressing one.
+class PinsScreen : public Screen {
 public:
-  SOSScreen(UITask& u) : Screen(u) {}
+  PinsScreen(UITask& u) : Screen(u) {}
+  void requestNew(double lat, double lon);   // next enter(): editor for a new pin here
+  void requestPin(int idx);                  // next enter(): that pin's actions
   void enter() override;
   void draw() override;
   bool key(uint8_t c) override;
   bool nav(NavEvent e) override;
   bool touch(const TouchEvent& e) override;
 private:
+  enum Mode : uint8_t { LIST = 0, ACTIONS, EDIT, CHANNEL, CONFIRM_DEL, CONFIRM_POS };
+  enum Req  : uint8_t { REQ_NONE = 0, REQ_NEW, REQ_PIN };
+  void sortList();
+  int  cur() const;                          // pins index of the selected row, -1 none
+  void openActions(int idx);
+  void runAction(int a);
+  void startEdit(int idx);                   // -1 = the new pin at _new_lat/_new_lon
+  void saveEdit();
+  void cancelEdit();
+  void setType(uint8_t t);
+  void setMyPos();
+  void shareTo(int mesh_idx);
+  void closeSub();                           // leave a sub-mode (or the screen, if we came for one pin)
+  void drawList();
+  void drawActions();
+  void drawEdit();
+  void drawChannels();
+  void drawConfirm(const char* title, const char* line1, const char* line2, const char* ok);
+  int  listRows() const;
+
+  Mode   _mode = LIST;
+  Req    _req = REQ_NONE;
+  int    _req_idx = -1;
+  bool   _direct = false;                    // opened for one pin: back returns to the map
+  bool   _swallow_release = false;           // ignore the lift of the long-press that opened us
+  int    _ord[WP_MAX];                       // display order -> pins index
+  int    _sel = 0, _top = 0, _drag_acc = 0;
+  int    _act = 0;                           // ACTIONS / CHANNEL selection
+  int    _pin = -1;                          // pin being acted on / edited (-1 = new)
+  double _new_lat = 0, _new_lon = 0;
+  char   _name[WP_NAME_MAX + 1];
+  uint8_t _type = WP_PIN;
+  bool   _fresh = false;                     // name is still the default: typing replaces it
+};
+
+// SOS beacon. Idle: choose where (my position or a map pin) and which channel,
+// see the exact message, then press Start. Active: any press stops it. (#25)
+class SOSScreen : public Screen {
+public:
+  SOSScreen(UITask& u) : Screen(u) {}
+  void request(int pin_idx) { _req_pin = pin_idx; _has_req = true; }   // preset "Where"
+  void enter() override;
+  void draw() override;
+  bool key(uint8_t c) override;
+  bool nav(NavEvent e) override;
+  bool touch(const TouchEvent& e) override;
+private:
+  enum Mode : uint8_t { FORM = 0, PICK_WHERE, PICK_CHAN };
+  bool target(double& lat, double& lon, const char*& pin_name) const;   // false = no position
   void activate(int field);
+  void start();
+  void pick(int list_idx);
+  int  listCount() const;
   void drawActive();
   void drawForm();
-  void drawChannels();
-  bool _picking = false;        // choosing the channel
-  int  _sel = 0;                // form focus: channel / start
+  void drawList();
+  Mode _mode = FORM;
+  int  _sel = 0;                // FORM focus: where / channel / start
+  int  _where = -1;             // -1 = my position, else a pin index
   int  _chan = 0;               // mesh channel index (0 = Public)
-  int  _lsel = 0, _top = 0, _drag_acc = 0;
+  int  _req_pin = -1;
+  bool _has_req = false;
+  int  _lsel = 0, _top = 0, _drag_acc = 0;   // pickers
 };
 
 // ---------------------------------------------------------------- Map download (WiFi)

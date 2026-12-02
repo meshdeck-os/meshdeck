@@ -9,6 +9,7 @@
 #include "MessageStore.h"
 #include "SDMap.h"
 #include "NewMap.h"
+#include "Waypoints.h"
 #include "Theme.h"
 #include <helpers/SensorManager.h>
 
@@ -19,7 +20,7 @@ class WebServer;   // ESP32 web server (remote screen), included only in WebScre
 enum ScreenId : uint8_t {
   SCR_HOME = 0, SCR_CHAT, SCR_CONTACTS, SCR_MAP, SCR_NEWMAPS, SCR_LASTHEARD, SCR_REPEATERS,
   SCR_TRACE, SCR_NOISE, SCR_TERMINAL, SCR_SETTINGS, SCR_QR,
-  SCR_ONBOARD, SCR_DIAG, SCR_SOS, SCR_MAPDL, SCR_WIFI, SCR_CHANNELS, SCR_VOICE, SCR_GPS, SCR_COUNT
+  SCR_ONBOARD, SCR_DIAG, SCR_SOS, SCR_MAPDL, SCR_WIFI, SCR_CHANNELS, SCR_VOICE, SCR_GPS, SCR_PINS, SCR_COUNT
 };
 
 class Screen {
@@ -156,6 +157,7 @@ public:
   MessageStore store;
   SDMaps sdmaps;               // classic high-detail coastline packs (.mdm)
   NewMaps newmaps;             // NewMaps multi-layer OSM packs (.mdv)
+  Waypoints pins;              // map pins (#25 phase 2); save with pins.save(hw)
   void reloadSDMaps();         // rescan the card (Settings action)
   MyMesh* mesh = nullptr;
   SensorManager* sensors = nullptr;
@@ -216,9 +218,17 @@ public:
   void toggleSOS();                    // stop the SOS beacon, or start it (own position, Public)
   bool sosActive() const { return _sos_active; }
   void sendSOSNow();
-  bool startSOSHere(int channel_idx);  // SOS screen: start the beacon on the chosen channel
-  int  sosChannel() const { return _sos_chan; }
+  // #25 phase 3: the SOS screen chooses where (own position or a map pin) and
+  // which channel. Both start the same 2-minute beacon; stop it with toggleSOS().
+  bool startSOSHere(int channel_idx);
+  bool startSOSAt(double lat, double lon, const char* label, int channel_idx);
+  void openSOSFor(int pin_idx);        // SOS screen with "Where" set to this pin
   void fmtOwnSOS(char* out, size_t n, double lat, double lon) const;
+  bool sosAtPin() const { return _sos_pin; }
+  const char* sosLabel() const { return _sos_label; }
+  int  sosChannel() const { return _sos_chan; }
+  void sosPinPos(double& lat, double& lon) const { lat = _sos_lat; lon = _sos_lon; }
+  void fmtPinSOS(char* out, size_t n, const char* label, double lat, double lon) const;
 
   // WiFi + connectivity (T-Deck Plus: built-in GPS, WiFi on the ESP32-S3)
   void loadWifi();
@@ -241,9 +251,15 @@ public:
   void  clearManualPos();
 
   // ---- map hand-off (GPS Info -> Map / NewMaps) ----
-  enum MapReq : uint8_t { MAPREQ_NONE = 0, MAPREQ_CENTER, MAPREQ_PICK };
+  enum MapReq : uint8_t { MAPREQ_NONE = 0, MAPREQ_CENTER, MAPREQ_PICK, MAPREQ_GOTO };
   void  openMap(MapReq req);                     // back to the map we came from, or the last map used
+  void  openMapAt(double lat, double lon);       // same, centred on a point (MAPREQ_GOTO)
   MapReq takeMapRequest() { MapReq r = _map_req; _map_req = MAPREQ_NONE; return r; }
+  void  mapGotoPoint(double& lat, double& lon) const { lat = _map_goto_lat; lon = _map_goto_lon; }
+
+  // ---- map pins (Map / NewMaps -> Pins screen) ----
+  void  dropPin(double lat, double lon);         // open the "new pin" editor for this spot
+  void  openPin(int idx);                        // open one pin's actions
   void  noteMapScreen(ScreenId id) { _last_map = id; }
   const char* downloadMapPack(const char* name);   // fetch a .mdm over WiFi to SD; nullptr = ok
   const char* downloadMapIndex(char* buf, size_t sz, int& outlen);  // fetch maps/index.txt over WiFi
@@ -440,12 +456,16 @@ private:
   uint8_t  _cpu_mhz = 240;          // current CPU clock, for the power saver (#14)
   bool _sos_active = false;
   uint32_t _sos_last = 0;
+  bool _sos_pin = false;                           // anchored to a pin (else own position)
+  double _sos_lat = 0, _sos_lon = 0;
+  char _sos_label[WP_NAME_MAX + 1] = "";
   int  _sos_chan = 0;                              // mesh channel index (0 = Public)
 
   // GPS fix tracking + map hand-off
   uint32_t _gps_fix_ms = 0;                        // millis() of last valid fix (0 = never)
   double   _gps_fix_lat = 0, _gps_fix_lon = 0;     // position at that fix
   MapReq   _map_req = MAPREQ_NONE;
+  double   _map_goto_lat = 0, _map_goto_lon = 0;   // MAPREQ_GOTO target
   ScreenId _last_map = SCR_MAP;
 
   // WiFi
