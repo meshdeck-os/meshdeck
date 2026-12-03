@@ -2,14 +2,17 @@
  * GPS power saving (roadmap #30) - see GpsPower.h.
  *
  * The T-Deck Plus has no GPS power or enable pin (the module hangs off the
- * shared peripheral power rail), so the module is put to sleep with its own
+ * shared peripheral power rail), so the module is stopped with its own
  * serial commands instead:
- *   - u-blox (M8/M10): UBX-RXM-PMREQ backup mode, woken by the timer or by
- *     any byte on its serial input.
+ *   - u-blox (the T-Deck Plus has a MIA-M10): UBX-CFG-RST "controlled GNSS
+ *     stop", and "controlled GNSS start" to wake it. The radio and signal
+ *     processing stop while the module keeps its time and satellite data, so
+ *     the next fix is a quick hot start. (A MIA-M10Q with ROM SPG 5.10 ignored
+ *     the UBX-RXM-PMREQ backup request, so that isn't used.)
  *   - other NMEA modules (Quectel L76K and other CASIC-based chips):
  *     $PCAS12,<seconds> timed standby.
- * Which one is fitted is found once per boot by asking for the u-blox version
- * message (UBX-MON-VER) and watching for a reply.
+ * Both are sent whatever the module is: each family ignores the other's
+ * command. The type is still asked once per boot (UBX-MON-VER) for the log.
  *
  * MeshCore's sensor manager stays "on" the whole time (so telemetry keeps
  * reporting the last position); this file only decides when the module itself
@@ -69,50 +72,54 @@ static void ubxSend(uint8_t cls, uint8_t id, const uint8_t* payload, uint16_t le
   Serial1.write(b);
 }
 
-// Ask for UBX-MON-VER and watch the serial line for up to 600 ms. Blocks the
-// UI loop briefly, but only runs until the module type is known (normally once
-// per boot). NMEA bytes read here are simply lost to the parser (one sentence).
+// Ask for UBX-MON-VER and watch the serial line, up to twice for 600 ms (one
+// poll can be missed). Blocks the UI loop briefly, but only runs until the
+// module type is known (normally once per boot). NMEA bytes read here are
+// simply lost to the parser. Only used for the log: sleep and wake send both
+// families' commands.
 static uint8_t detectModule() {
-  ubxSend(0x0A, 0x04, nullptr, 0);
   static const uint8_t want[4] = { 0xB5, 0x62, 0x0A, 0x04 };
-  uint8_t m = 0;
   uint32_t seen = 0;
-  uint32_t t0 = millis();
-  while (millis() - t0 < 600) {
-    while (Serial1.available()) {
-      uint8_t c = (uint8_t)Serial1.read();
-      seen++;
-      if (c == want[m]) { if (++m == sizeof(want)) return MOD_UBLOX; }
-      else m = (c == want[0]) ? 1 : 0;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    ubxSend(0x0A, 0x04, nullptr, 0);
+    uint8_t m = 0;
+    uint32_t t0 = millis();
+    while (millis() - t0 < 600) {
+      while (Serial1.available()) {
+        uint8_t c = (uint8_t)Serial1.read();
+        seen++;
+        if (c == want[m]) { if (++m == sizeof(want)) return MOD_UBLOX; }
+        else m = (c == want[0]) ? 1 : 0;
+      }
+      delay(5);
     }
-    delay(5);
   }
   return seen ? MOD_OTHER : MOD_UNKNOWN;
 }
 
-// A u-blox in backup mode wakes on activity on its serial input; the bytes
-// themselves are discarded. Harmless noise for an awake module of any kind.
+// UBX-CFG-RST with only a reset mode (no backup RAM cleared):
+// 0x08 = controlled GNSS stop, 0x09 = controlled GNSS start.
+static void ubxGnss(uint8_t mode) {
+  const uint8_t p[4] = { 0x00, 0x00, mode, 0x00 };
+  ubxSend(0x06, 0x04, p, sizeof(p));
+}
+
+// Wake: a few bytes of activity (ends a CASIC standby early on modules that
+// wake on serial input), then the u-blox GNSS start. Harmless to a module
+// that is already running.
 static void wakeModule() {
   static const uint8_t ff[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
   Serial1.write(ff, sizeof(ff));
+  ubxGnss(0x09);
 }
 
 static void sleepModule(LocationProvider* loc, uint32_t secs) {
-  if (s_module != MOD_UBLOX) {
-    // CASIC timed standby (L76K). Unknown sentences are ignored by u-blox.
-    char s[24];
-    snprintf(s, sizeof(s), "$PCAS12,%lu", (unsigned long)(secs > 65535 ? 65535 : secs));
-    loc->sendSentence(s);
-  }
-  if (s_module != MOD_OTHER) {
-    // UBX-RXM-PMREQ v0: duration (ms), flags = backup|force, wake on UART RX.
-    uint32_t ms = secs * 1000UL;
-    uint8_t p[16] = { 0 };
-    p[4] = ms & 0xFF; p[5] = (ms >> 8) & 0xFF; p[6] = (ms >> 16) & 0xFF; p[7] = (ms >> 24) & 0xFF;
-    p[8] = 0x06;          // flags: backup (bit1) | force (bit2)
-    p[12] = 0x08;         // wakeupSources: uartrx (bit3)
-    ubxSend(0x02, 0x41, p, sizeof(p));
-  }
+  // CASIC timed standby (L76K); a u-blox answers "inv format" and carries on
+  char s[24];
+  snprintf(s, sizeof(s), "$PCAS12,%lu", (unsigned long)(secs > 65535 ? 65535 : secs));
+  loc->sendSentence(s);
+  // u-blox controlled GNSS stop; a CASIC module ignores the binary frame
+  ubxGnss(0x08);
 }
 
 static void startSearch(UITask& ui, LocationProvider* loc, uint32_t now, uint32_t period) {
@@ -195,6 +202,23 @@ void gpsPowerTick(UITask& ui) {
 
 uint8_t gpsCycleState() { return s_state; }
 
+// A reset while the power saver had the module stopped leaves it silent, and
+// MeshCore's sensor start would then decide there is no GPS at all. So before
+// the sensors start, send the u-blox GNSS start at both common serial speeds
+// (harmless to a running module; a CASIC standby ends by its own timer).
+void gpsWakeAtBoot() {
+#if defined(PIN_GPS_RX) && defined(PIN_GPS_TX)
+  Serial1.setPins(PIN_GPS_TX, PIN_GPS_RX);   // same pin order as MeshCore
+  static const uint32_t bauds[2] = { 38400, 9600 };
+  for (uint32_t b : bauds) {
+    Serial1.begin(b);
+    ubxGnss(0x09);
+    Serial1.flush();
+  }
+  Serial1.end();   // MeshCore's sensor start opens it again at its own speed
+#endif
+}
+
 bool gpsCycleStatus(char* out, size_t n, uint16_t& color) {
   if (s_state == GPSC_OFF) return false;
   uint32_t now = millis();
@@ -217,6 +241,7 @@ bool gpsCycleStatus(char* out, size_t n, uint16_t& color) {
 #else  // no GPS support compiled in
 
 void    gpsPowerTick(UITask&) {}
+void    gpsWakeAtBoot() {}
 uint8_t gpsCycleState() { return GPSC_OFF; }
 bool    gpsCycleStatus(char*, size_t, uint16_t&) { return false; }
 

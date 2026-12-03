@@ -22,5 +22,7 @@ enum GpsCycleState : uint8_t {
 bool    gpsCycleMode(const NodePrefs* p);   // prefs say "every N min"
 void    gpsPowerTick(UITask& ui);           // call about once per second
 uint8_t gpsCycleState();
+// Call in setup() before sensors.begin(): restarts a u-blox left stopped by a reset.
+void gpsWakeAtBoot();
 // Short Home-screen status ("GPS sleeping, next 12m"). false = not in interval mode.
 bool    gpsCycleStatus(char* out, size_t n, uint16_t& color);
