@@ -72,6 +72,16 @@ static bool g_mic_started = false;
 static bool mic_i2s_start();
 static void mic_i2s_stop();
 static bool es7210_config();
+// ES7210 MIC3/4 PGA gain step (register low nibble): 0x0E = 37.5 dB, the
+// LilyGo default and what calls have always used. The voice self-test can
+// step it (G) to find a cleaner level; it applies from the next recording,
+// to calls too, until restart.
+static uint8_t g_mic_gain = 0x0E;
+static const char* micGainName(uint8_t g) {
+  static const char* N[16] = { "0", "3", "6", "9", "12", "15", "18", "21",
+                               "24", "27", "30", "33", "34.5", "36", "37.5", "37.5" };
+  return N[g & 0x0F];
+}
 static void voiceWorkerTask(void* param);
 static bool ensureVoiceWorker();
 static bool ensureRxWorker();
@@ -1434,8 +1444,8 @@ static bool es7210_config() {
   // LilyGo: MIC1|2 @ 0 dB, MIC3|4 @ 37.5 dB (GAIN_37_5DB ~ 0x0E)
   es_w(0x43, 0x10);
   es_w(0x44, 0x10);
-  es_w(0x45, 0x1E);
-  es_w(0x46, 0x1E);
+  es_w(0x45, 0x10 | (g_mic_gain & 0x0F));       // PGA on + gain (G in the self-test)
+  es_w(0x46, 0x10 | (g_mic_gain & 0x0F));
 
   es_w(0x14, 0x00); es_w(0x15, 0x00);           // unmute
   es_w(0x12, 0x00);                             // SDOUT active
@@ -2815,6 +2825,7 @@ static int      g_st_npkts       = 0;
 static uint16_t g_st_pkt_len[ST_PKT_SLOTS];
 static int      g_st_c2_bytes    = 0;
 static int      g_st_rec_peak    = 0;
+static uint8_t  g_st_take_gain   = 0x0E;   // mic gain the current take was recorded at
 static uint8_t  g_st_res_mode    = ST_MODE_CALL;  // index into ST_MODES
 static int      g_st_res_spf = 0, g_st_res_bpf = 0, g_st_res_bits = 0;
 static int      g_st_res_fpp = 0, g_st_res_frames = 0;  // frames per packet / in the take
@@ -3314,6 +3325,7 @@ void VoiceScreen::selfTestLaunch(uint8_t job) {
     g_st_take_ok = false;
     g_st_frames = 0;
     g_st_rec_peak = 0;
+    g_st_take_gain = g_mic_gain;
   }
   if (job == ST_JOB_RECORD || job == ST_JOB_RECODE) {
     g_st_job_mode = _st_sel;     // the worker codes in this mode
@@ -3486,6 +3498,17 @@ bool VoiceScreen::selfTestKey(uint8_t k) {
     ui.requestDraw();
     return true;
   }
+  if (k == 'g' || k == 'G') {                   // mic gain: next lower step, wraps to 37.5
+    static const uint8_t STEPS[] = { 0x0E, 0x0B, 0x0A, 0x09, 0x08, 0x07, 0x06, 0x04 };
+    const int ns = sizeof(STEPS) / sizeof(STEPS[0]);
+    int at = 0;
+    for (int i = 0; i < ns; i++) if (STEPS[i] == g_mic_gain) at = i;
+    g_mic_gain = STEPS[(at + 1) % ns];
+    snprintf(_status, sizeof(_status), "Mic gain %s dB - ENTER to record", micGainName(g_mic_gain));
+    Serial.printf("[voice-test] mic gain -> %s dB (0x%X)\n", micGainName(g_mic_gain), g_mic_gain);
+    ui.requestDraw();
+    return true;
+  }
   if (k == 'c' || k == 'C') {                   // compare: last take in this mode
     if (!busy && g_st_take_ok && g_st_pcm) selfTestLaunch(ST_JOB_RECODE);
     ui.requestDraw();
@@ -3543,6 +3566,12 @@ void VoiceScreen::selfTestDraw(GFXcanvas16& c) {
   c.setTextColor(C_FG_DIM);
   c.setCursor(SCREEN_W - 8 - 9 * 6, y + 4);
   c.printf("Vol %2d/10", g_call_vol);
+  {
+    char mg[16];
+    snprintf(mg, sizeof(mg), "Mic %sdB", micGainName(g_mic_gain));
+    c.setCursor(SCREEN_W - 8 - 9 * 6 - 6 - (int)strlen(mg) * 6, y + 4);
+    c.print(mg);
+  }
   y += 22;
 
   c.setTextColor(C_FG);
@@ -3799,10 +3828,12 @@ void VoiceScreen::selfTestDraw(GFXcanvas16& c) {
     ry += 12;
     if (ry <= ry_max) {
       c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Mic peak");
-      c.setTextColor(g_st_rec_peak < 300 ? C_YELLOW : C_FG);
+      const bool clip = g_st_rec_peak >= 29500;   // frames are limited at 30000
+      c.setTextColor(clip ? C_RED : (g_st_rec_peak < 300 ? C_YELLOW : C_FG));
       c.setCursor(val, ry);
-      c.printf("%d", g_st_rec_peak);
-      if (g_st_rec_peak < 300) c.print("  very quiet - mic working?");
+      c.printf("%d at %s dB", g_st_rec_peak, micGainName(g_st_take_gain));
+      if (clip) c.print("  clipping - G lowers gain");
+      else if (g_st_rec_peak < 300) c.print("  very quiet - mic working?");
     }
   }
 
@@ -3824,7 +3855,7 @@ void VoiceScreen::selfTestDraw(GFXcanvas16& c) {
   else
     c.print("</> or 1-7 pick mode   ENTER record 3 s");
   c.setCursor(6, helpY + 12);
-  c.print("+/-  volume (as in calls)    BACK  leave");
+  c.print("+/- volume   G mic gain   BACK leave");
 }
 
 
