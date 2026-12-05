@@ -2746,14 +2746,18 @@ static_assert(ST_PKT_SLOTS >= ST_MAX_PKTS, "packet length slots");
 // spf = 8 kHz samples per frame, bits = bits per frame (Codec2's own figures;
 // the worker checks them against codec2_samples/bits_per_frame).
 struct StMode { int c2mode; const char* name; uint32_t min_stack; int spf; int bits; };
-// Keys 1-6 pick these, left/right steps through them
+// Keys 1-7 pick these, left/right steps through them. "Raw" is not a codec:
+// it plays the recording back uncompressed (16 kHz), to tell the microphone
+// and speaker apart from Codec2 when judging the sound.
 static constexpr StMode ST_MODES[] = {
   { CODEC2_MODE_700C, "700C", C2DEC_STACK_PREF, 320, 28 }, { CODEC2_MODE_1200, "1200", 0, 320, 48 },
   { CODEC2_MODE_1300, "1300", 0, 320, 52 }, { CODEC2_MODE_1600, "1600", 0, 320, 64 },
   { CODEC2_MODE_2400, "2400", 0, 160, 48 }, { CODEC2_MODE_3200, "3200", 0, 160, 64 },
+  { -1, "Raw", 0, 320, 0 },
 };
 static constexpr int ST_NMODES    = sizeof(ST_MODES) / sizeof(ST_MODES[0]);
 static constexpr int ST_MODE_CALL = 1;                 // the mode calls use
+static constexpr int ST_MODE_RAW  = ST_NMODES - 1;     // no codec: the recording as captured
 static_assert(ST_MODES[ST_MODE_CALL].c2mode == Codec2Engine::MODE, "calls use 1200");
 
 // A mode's packing, known before anything is recorded (same rule as the
@@ -2763,6 +2767,7 @@ static void stModeSpec(int i, int& fms, int& bits, int& bpf, int& fpp) {
   fms  = m.spf / 8;
   bits = m.bits;
   bpf  = (m.bits + 7) / 8;
+  if (bpf <= 0) { fpp = 0; return; }   // Raw: not packed or sent
   fpp  = (i == ST_MODE_CALL) ? Codec2Engine::FRAMES_PER_PKT : ST_C2_PAYLOAD_MAX / bpf;
 }
 
@@ -3014,10 +3019,25 @@ static bool stCodeOther(int idx) {
   return true;
 }
 
+// Raw: the recording as captured, 16 kHz 16-bit, no codec and no packets.
+static bool stCodeRaw() {
+  const int n = g_st_frames * FRAME_SAMPLES_16K;
+  if (n <= 0 || n > ST_SAMPLES) { g_st_err = ST_ERR_ENCODE; return false; }
+  memcpy(g_st_out, g_st_pcm, (size_t)n * sizeof(int16_t));
+  g_st_out_samples = n;
+  g_st_npkts = 0;
+  g_st_c2_bytes = n * (int)sizeof(int16_t);
+  g_st_res_spf = 320; g_st_res_bpf = 0; g_st_res_bits = 0; g_st_res_fpp = 0;
+  g_st_res_frames = g_st_frames;
+  Serial.printf("[voice-test] Raw: %d samples, no codec\n", n);
+  return true;
+}
+
 static bool stCodeMode(uint8_t idx) {
   if (idx >= ST_NMODES) idx = ST_MODE_CALL;
   g_st_res_mode = idx;
-  const bool ok = (idx == ST_MODE_CALL) ? stCodeCall() : stCodeOther(idx);
+  const bool ok = (idx == ST_MODE_RAW)  ? stCodeRaw()
+                : (idx == ST_MODE_CALL) ? stCodeCall() : stCodeOther(idx);
   if (ok) {
     __sync_synchronize();   // results visible before the flag
     g_st_coded = true;
@@ -3319,7 +3339,7 @@ void VoiceScreen::selfTestLaunch(uint8_t job) {
     return;
   }
   if (job == ST_JOB_RECODE)
-    snprintf(_status, sizeof(_status), "Codec2 %s%s", ST_MODES[_st_sel].name,
+    snprintf(_status, sizeof(_status), _st_sel == ST_MODE_RAW ? "%s (no codec)%s" : "Codec2 %s%s", ST_MODES[_st_sel].name,
              _st_sel == ST_MODE_CALL ? " (calls)" : "");
   else
     strcpy(_status, job == ST_JOB_RECORD ? "Speak now" : "Playing back");
@@ -3411,7 +3431,7 @@ void VoiceScreen::selfTestResults() {
   for (int p = 0; p < g_st_npkts && p < ST_PKT_SLOTS; p++)
     total += ui.mesh ? ui.mesh->estAirtimeMs(stRawLen(g_st_pkt_len[p])) : 0;
   g_st_air_total_ms = total;
-  g_st_air_full_ms = ui.mesh ? ui.mesh->estAirtimeMs(stRawLen(fpp * bpf)) : 0;
+  g_st_air_full_ms = (ui.mesh && fpp > 0) ? ui.mesh->estAirtimeMs(stRawLen(fpp * bpf)) : 0;
   g_st_air_per_s_ms = (fpp > 0 && fms > 0)
       ? (uint32_t)((uint64_t)g_st_air_full_ms * 1000 / (uint32_t)(fpp * fms)) : 0;
   g_st_have_result = true;
@@ -3432,7 +3452,7 @@ bool VoiceScreen::selfTestPickMode(int idx) {
   if (idx == _st_sel) return true;
   if (g_st_task) g_st_abort = true;          // stop playback of the old mode
   _st_sel = (uint8_t)idx;
-  snprintf(_status, sizeof(_status), "Codec2 %s%s - ENTER to record", ST_MODES[idx].name,
+  snprintf(_status, sizeof(_status), idx == ST_MODE_RAW ? "%s (no codec)%s - ENTER to record" : "Codec2 %s%s - ENTER to record", ST_MODES[idx].name,
            idx == ST_MODE_CALL ? " (calls)" : "");
   ui.requestDraw();
   return true;
@@ -3651,7 +3671,8 @@ void VoiceScreen::selfTestDraw(GFXcanvas16& c) {
     const bool take = g_st_have_result && g_st_res_mode == rm;
     int fms, bits, bpf, fpp;
     stModeSpec(rm, fms, bits, bpf, fpp);
-    const uint32_t air_full = ui.mesh ? ui.mesh->estAirtimeMs(stRawLen(fpp * bpf)) : 0;
+    const bool is_raw = (rm == ST_MODE_RAW);
+    const uint32_t air_full = (ui.mesh && fpp > 0) ? ui.mesh->estAirtimeMs(stRawLen(fpp * bpf)) : 0;
     const uint32_t aps = (fpp > 0 && fms > 0)
         ? (uint32_t)((uint64_t)air_full * 1000 / (uint32_t)(fpp * fms)) : 0;
     const int nfr = g_st_res_frames;
@@ -3673,47 +3694,73 @@ void VoiceScreen::selfTestDraw(GFXcanvas16& c) {
     }
     ry += 12;
 
-    if (ry <= ry_max) {
-      c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Rate");
-      c.setTextColor(C_FG);     c.setCursor(val, ry);
-      c.printf("%d bit/s, %d B/s of speech%s", bits * 1000 / fms,
-               bpf * 1000 / fms, rm == ST_MODE_CALL ? " (calls)" : "");
-    }
-    ry += 12;
-    if (ry <= ry_max) {
-      const uint32_t pps = (100000u + pkt_ms / 2) / pkt_ms;   // packets/s x 100
-      c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Packets");
-      c.setTextColor(C_FG);     c.setCursor(val, ry);
-      c.printf("%d x %d ms = %u.%02u s/pkt, %u.%02u pkt/s", fpp, fms,
-               (unsigned)(pkt_ms / 1000), (unsigned)((pkt_ms % 1000) / 10),
-               (unsigned)(pps / 100), (unsigned)(pps % 100));
-    }
-    ry += 12;
-    if (ry <= ry_max) {
-      c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Airtime");
-      c.setTextColor(C_FG);     c.setCursor(val, ry);
-      if (air_full) {
-        stFmtMs(a, sizeof(a), air_full);
-        c.printf("~%s/pkt, ~%u.%02u s per s of speech", a, (unsigned)(aps / 1000),
-                 (unsigned)((aps % 1000) / 10));
-      } else {
-        c.print("n/a");
+    if (is_raw) {
+      // No codec: what the microphone captured, for comparison only
+      if (ry <= ry_max) {
+        c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Rate");
+        c.setTextColor(C_FG);     c.setCursor(val, ry);
+        c.print("256 kbit/s (16 kHz, 16-bit, no codec)");
       }
-    }
-    ry += 12;
-    if (ry <= ry_max) {
-      // < 0.8 s of air per 1 s of speech leaves room for ACKs and the reply
-      const char* v = "n/a (no radio)";
-      uint16_t vc = C_FG_DIM;
-      if (air_full) {
-        if (aps < 800)        { v = "fits a live call"; vc = C_GREEN; }
-        else if (aps <= 1000) { v = "tight";            vc = C_YELLOW; }
-        else { v = "too slow for live calls - voice notes only"; vc = C_RED; }
+      ry += 12;
+      if (ry <= ry_max) {
+        c.setTextColor(C_FG_DIM); c.setCursor(left, ry);
+        c.print("The recording as the mic captured it. If this");
       }
-      c.setTextColor(vc); c.setCursor(left, ry);
-      c.printf("Verdict: %s", v);
+      ry += 12;
+      if (ry <= ry_max) {
+        c.setCursor(left, ry);
+        c.print("sounds clean, the roughness comes from Codec2.");
+      }
+      ry += 12;
+      if (ry <= ry_max) {
+        c.setTextColor(C_FG_DIM); c.setCursor(left, ry);
+        c.print("Verdict: reference only, far too big to send");
+      }
+      ry += 12;
     }
-    ry += 12;
+    if (!is_raw) {
+      if (ry <= ry_max) {
+        c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Rate");
+        c.setTextColor(C_FG);     c.setCursor(val, ry);
+        c.printf("%d bit/s, %d B/s of speech%s", bits * 1000 / fms,
+                 bpf * 1000 / fms, rm == ST_MODE_CALL ? " (calls)" : "");
+      }
+      ry += 12;
+      if (ry <= ry_max) {
+        const uint32_t pps = (100000u + pkt_ms / 2) / pkt_ms;   // packets/s x 100
+        c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Packets");
+        c.setTextColor(C_FG);     c.setCursor(val, ry);
+        c.printf("%d x %d ms = %u.%02u s/pkt, %u.%02u pkt/s", fpp, fms,
+                 (unsigned)(pkt_ms / 1000), (unsigned)((pkt_ms % 1000) / 10),
+                 (unsigned)(pps / 100), (unsigned)(pps % 100));
+      }
+      ry += 12;
+      if (ry <= ry_max) {
+        c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Airtime");
+        c.setTextColor(C_FG);     c.setCursor(val, ry);
+        if (air_full) {
+          stFmtMs(a, sizeof(a), air_full);
+          c.printf("~%s/pkt, ~%u.%02u s per s of speech", a, (unsigned)(aps / 1000),
+                   (unsigned)((aps % 1000) / 10));
+        } else {
+          c.print("n/a");
+        }
+      }
+      ry += 12;
+      if (ry <= ry_max) {
+        // < 0.8 s of air per 1 s of speech leaves room for ACKs and the reply
+        const char* v = "n/a (no radio)";
+        uint16_t vc = C_FG_DIM;
+        if (air_full) {
+          if (aps < 800)        { v = "fits a live call"; vc = C_GREEN; }
+          else if (aps <= 1000) { v = "tight";            vc = C_YELLOW; }
+          else { v = "too slow for live calls - voice notes only"; vc = C_RED; }
+        }
+        c.setTextColor(vc); c.setCursor(left, ry);
+        c.printf("Verdict: %s", v);
+      }
+      ry += 12;
+    }
     if (ui.prefs && ry <= ry_max) {
       c.setTextColor(C_FG_DIM); c.setCursor(left, ry); c.print("Radio");
       c.setTextColor(C_FG);     c.setCursor(val, ry);
@@ -3767,15 +3814,15 @@ void VoiceScreen::selfTestDraw(GFXcanvas16& c) {
   if (ph == ST_RECORD)
     c.print("ENTER  stop early and play back");
   else if (ph == ST_PLAY)
-    c.print("Playing...  </> or 1-6 pick another mode");
+    c.print("Playing...  </> or 1-7 pick another mode");
   else if (g_st_task || ph == ST_PREP)
     c.print("Working...  BACK cancels");
   else if (g_st_have_result && g_st_res_mode == _st_sel)
-    c.print("</> 1-6 mode  ENTER record  P replay");
+    c.print("</> 1-7 mode  ENTER record  P replay");
   else if (g_st_take_ok)
-    c.print("</> 1-6 mode  ENTER record  C last take");
+    c.print("</> 1-7 mode  ENTER record  C last take");
   else
-    c.print("</> or 1-6 pick mode   ENTER record 3 s");
+    c.print("</> or 1-7 pick mode   ENTER record 3 s");
   c.setCursor(6, helpY + 12);
   c.print("+/-  volume (as in calls)    BACK  leave");
 }
