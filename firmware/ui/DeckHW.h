@@ -57,6 +57,9 @@ public:
   void displayOff();
   void displayOn();
   bool isDisplayOn() const { return _disp_on; }
+  // Keyboard backlight (LilyGo keyboard firmware, I2C 0x55). 0 = off. Also sets
+  // the level Alt+B turns on. Switched off while the display sleeps.
+  void setKbLight(uint8_t duty_0_255);
 
   // -- input --
   uint8_t readKey();                        // 0 = none, else ASCII (0x0D enter, 0x08 bksp)
@@ -106,7 +109,13 @@ private:
   uint32_t _last_nav_ms = 0;       // rate-limit timestamp
   bool _flip = false;
   bool _disp_on = true;
-  uint8_t _bl_level = 255;
+  uint8_t _bl_level = 255;         // brightness setting, 0..255
+  uint8_t _bl_step = 0;            // level the backlight chip is at now, 0 (off)..16
+  void blApply(uint8_t step);      // move the backlight chip to step 0..16
+  uint8_t _kb_duty = 0;            // keyboard backlight duty chosen in Settings
+  uint8_t _kb_resend = 0;          // boot re-sends left (the keyboard may reset its light after us)
+  uint32_t _kb_resend_at = 0;
+  void kbWrite(uint8_t cmd, uint8_t val);
   bool _snd_on = true;
   uint8_t _snd_vol = 6;
   uint32_t _last_activity = 0;

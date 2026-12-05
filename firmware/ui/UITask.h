@@ -19,7 +19,7 @@ class WebServer;   // ESP32 web server (remote screen), included only in WebScre
 enum ScreenId : uint8_t {
   SCR_HOME = 0, SCR_CHAT, SCR_CONTACTS, SCR_MAP, SCR_NEWMAPS, SCR_LASTHEARD, SCR_REPEATERS,
   SCR_TRACE, SCR_NOISE, SCR_TERMINAL, SCR_SETTINGS, SCR_QR,
-  SCR_ONBOARD, SCR_DIAG, SCR_SOS, SCR_MAPDL, SCR_WIFI, SCR_CHANNELS, SCR_VOICE, SCR_GPS, SCR_COUNT
+  SCR_ONBOARD, SCR_DIAG, SCR_SOS, SCR_MAPDL, SCR_WIFI, SCR_CHANNELS, SCR_VOICE, SCR_GPS, SCR_TZ, SCR_COUNT
 };
 
 class Screen {
@@ -58,11 +58,15 @@ struct DeckSettings {
   uint8_t adv_move_10m;       // advert-on-move threshold in 10 m units, 0 = off (#10; was reserved[0])
   // ---- end of the original 28-byte layout (DECKSET_V1_SIZE) ----
   uint8_t ui_flags;           // UIF_* bits (#26: these used to sit in an out-of-bounds reserved[1])
-  uint8_t reserved[7];        // spare: add new fields here; older files load with them zeroed
+  uint8_t kb_light;           // keyboard backlight level 0 (off)..KBL_LEVELS-1; 0 in older files
+  uint8_t tz_zone;            // named time zone (TimeZones.h) index + 1; 0 = fixed tz_offset
+  uint8_t reserved[5];        // spare: add new fields here; older files load with them zeroed
 };
 #define DECKSET_V1_SIZE 28    // size of settings files written before #26
 #define UIF_PWRSAVE 0x01      // Power saver (#14)
 #define UIF_BIGTEXT 0x02      // Large chat text (#15)
+#define KBL_LEVELS  5         // Keyboard light: off, 25%, 50%, 75%, 100%
+static inline uint8_t kbLightDuty(uint8_t level) { return level >= 4 ? 255 : level * 64; }
 static_assert(offsetof(DeckSettings, ui_flags) == DECKSET_V1_SIZE,
               "fields before ui_flags must keep the original on-disk layout");
 
@@ -313,6 +317,8 @@ public:
   bool ownPos(double& lat, double& lon) const;
   uint32_t epochNow() const;
   uint32_t localEpoch() const;                    // epochNow() + timezone offset
+  int32_t utcOffsetAt(uint32_t utc) const;   // time zone offset (seconds) in force at that UTC time
+  uint32_t toLocal(uint32_t utc) const;      // UTC epoch -> local wall-clock epoch
   void fmtClock(char* out, size_t sz) const;      // "14:05" (local)
   void fmtAgo(char* out, size_t sz, uint32_t epoch_then) const;
   // Contact out_path as "1a > 14 > 2b" (or "flood" / "direct")

@@ -1,11 +1,12 @@
 #include "AllScreens.h"
 #include "../MyMesh.h"
+#include "TimeZones.h"
 #include <helpers/TxtDataHelpers.h>
 #include <string.h>
 
 enum SetItem : int {
   SI_NAME = 0, SI_FREQ, SI_SF, SI_BW, SI_CR, SI_PATHMODE, SI_POWER, SI_PRESET,
-  SI_BRIGHT, SI_TIMEOUT, SI_TZ, SI_ALWAYS, SI_SOUND, SI_VOL, SI_FLIP, SI_TOUCHMAP, SI_TBSPEED, SI_ADVINT, SI_ADVMOVE, SI_SOSEN, SI_PWRSAVE, SI_BIGTEXT,
+  SI_BRIGHT, SI_KBLIGHT, SI_TIMEOUT, SI_TZ, SI_ALWAYS, SI_SOUND, SI_VOL, SI_FLIP, SI_TOUCHMAP, SI_TBSPEED, SI_ADVINT, SI_ADVMOVE, SI_SOSEN, SI_PWRSAVE, SI_BIGTEXT,
   SI_GPS, SI_GPSINFO, SI_WIFISSID, SI_WIFIPASS, SI_WIFI, SI_LOCPOL, SI_MANLAT, SI_MANLON, SI_AUTOADD,
   SI_ROOMTRIES,
   SI_ADVERT, SI_ADVERTF, SI_CLEARMSG, SI_CLEARCONTACTS, SI_DLMAP, SI_SDPREP, SI_SDMAPS, SI_SDUPDATE, SI_ABOUT,
@@ -14,7 +15,7 @@ enum SetItem : int {
 
 static const char* LABELS[SI_COUNT] = {
   "Node name", "Frequency (MHz)", "Spreading factor", "Bandwidth (kHz)", "Coding rate", "Path mode (bytes/hop)", "TX power (dBm)", "Radio preset setup",
-  "Brightness", "Screen timeout (s)", "Time zone (UTC+)", "Always-on clock", "Sounds", "Volume", "Flip display", "Touch mapping", "Trackball speed", "Auto-advert (min)", "Advert on move (m)", "SOS beacon", "Power saver", "Large chat text",
+  "Brightness", "Keyboard light", "Screen timeout (s)", "Time zone", "Always-on clock", "Sounds", "Volume", "Flip display", "Touch mapping", "Trackball speed", "Auto-advert (min)", "Advert on move (m)", "SOS beacon", "Power saver", "Large chat text",
   "GPS module", "GPS info", "WiFi network (SSID)", "WiFi password", "WiFi connect", "Share location in advert", "Manual latitude", "Manual longitude", "Auto-add contacts",
   "Room auto-login tries",
   "Send advert (0-hop)", "Send advert (flood)", "Clear message history", "Delete all contacts", "Download maps (WiFi)", "Prepare SD (maps folder)", "Reload SD map packs", "Update firmware from SD", "About"
@@ -142,9 +143,13 @@ void SettingsScreen::draw() {
       case SI_CR:      snprintf(v, sizeof(v), "%d", p->cr); break;
       case SI_PATHMODE: snprintf(v, sizeof(v), "%d", p->path_hash_mode + 1); break;
       case SI_POWER:   snprintf(v, sizeof(v), "%d", p->tx_power_dbm); break;
-      case SI_BRIGHT:  snprintf(v, sizeof(v), "%d%%", ui.set.brightness * 100 / 255); break;
+      case SI_BRIGHT:  snprintf(v, sizeof(v), "%d%%", (ui.set.brightness * 10 + 127) / 255 * 10); break;
+      case SI_KBLIGHT: if (ui.set.kb_light) snprintf(v, sizeof(v), "%d%%", ui.set.kb_light * 25); else strcpy(v, "off"); break;
       case SI_TIMEOUT: if (ui.set.timeout_s) snprintf(v, sizeof(v), "%d", ui.set.timeout_s); else strcpy(v, "never"); break;
-      case SI_TZ:      snprintf(v, sizeof(v), "%+d", ui.set.tz_offset); break;
+      case SI_TZ:
+        if (ui.set.tz_zone) snprintf(v, sizeof(v), "%s  >", Tz::name(ui.set.tz_zone - 1));
+        else snprintf(v, sizeof(v), "UTC%+d  >", ui.set.tz_offset);
+        break;
       case SI_SOSEN:   strcpy(v, ui.set.sos_disabled ? "off" : "on"); break;
       case SI_ADVMOVE: if (ui.set.adv_move_10m) snprintf(v, sizeof(v), "%dm", ui.set.adv_move_10m * 10); else strcpy(v, "off"); break;
       case SI_PWRSAVE: strcpy(v, (ui.set.ui_flags & UIF_PWRSAVE) ? "on" : "off"); break;
@@ -216,6 +221,7 @@ void SettingsScreen::draw() {
              ui.hw.hasKeyboard() ? "Y" : "N", touch ? "Y" : "N");
     c.print(dbg);
   }
+  else if (item == SI_TZ) c.print(ui.set.tz_zone ? "enter=choose a zone" : "enter=choose a zone  L/R=offset");
   else if (item >= 0 && isTextItem(item)) c.print("type=filter  enter=edit");
   else c.print("type=filter  L/R=change  enter=action");
 }
@@ -240,11 +246,18 @@ void SettingsScreen::adjust(int dir) {
       break;
     }
     case SI_BRIGHT: {
-      int b = ui.set.brightness + dir * 25;
-      ui.set.brightness = constrain(b, 30, 255);
+      // Step in clean 10% steps (10% is the 30 minimum). The old +25 steps
+      // from 30 showed as 11%, 21%, 31%, 41%, 50%... because of rounding.
+      int tenth = (ui.set.brightness * 10 + 127) / 255 + dir;
+      tenth = constrain(tenth, 1, 10);
+      ui.set.brightness = tenth == 1 ? 30 : (tenth * 255 + 5) / 10;
       ui.hw.setBacklight(ui.set.brightness);
       break;
     }
+    case SI_KBLIGHT:
+      ui.set.kb_light = constrain(ui.set.kb_light + dir, 0, KBL_LEVELS - 1);
+      ui.hw.setKbLight(kbLightDuty(ui.set.kb_light));
+      break;
     case SI_TIMEOUT: {
       static const uint16_t TOS[] = { 0, 15, 30, 60, 120, 300 };
       int ti = 0;
@@ -253,7 +266,9 @@ void SettingsScreen::adjust(int dir) {
       ui.set.timeout_s = TOS[ti];
       break;
     }
-    case SI_TZ:     ui.set.tz_offset = constrain(ui.set.tz_offset + dir, -12, 14); break;
+    case SI_TZ:     // L/R still steps a custom offset; named zones are picked with Enter
+      if (ui.set.tz_zone == 0) ui.set.tz_offset = constrain(ui.set.tz_offset + dir, -12, 14);
+      break;
     case SI_SOSEN:  ui.set.sos_disabled = !ui.set.sos_disabled; break;
     case SI_ADVMOVE: {
       static const uint8_t MVS[] = { 0, 3, 5, 10, 15, 25 };   // units of 10 m
@@ -381,6 +396,9 @@ void SettingsScreen::select() {
       break;
     case SI_GPSINFO:
       ui.go(SCR_GPS);
+      break;
+    case SI_TZ:
+      ui.go(SCR_TZ);
       break;
     case SI_DLMAP:
       ui.go(SCR_MAPDL);      // opens the region picker (fetches list over WiFi)

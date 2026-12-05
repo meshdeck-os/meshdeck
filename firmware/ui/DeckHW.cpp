@@ -23,10 +23,14 @@ void IRAM_ATTR DeckHW::isrClick() { _click_edge = true; }
 bool DeckHW::begin(bool flip_display) {
   _flip = flip_display;
 
-  // backlight PWM (LEDC channel 1; T-Deck backlight is on GPIO42)
-  ledcSetup(1, 20000, 8);
-  ledcAttachPin(TDECK_TFT_BL, 1);
-  ledcWrite(1, 255);
+  // Backlight (GPIO42). The T-Deck's backlight chip is not PWM-dimmed: it has
+  // 16 levels and steps down one level per short low pulse (see blApply). Hold
+  // the pin low first so the chip starts from "off", then go to full.
+  pinMode(TDECK_TFT_BL, OUTPUT);
+  digitalWrite(TDECK_TFT_BL, LOW);
+  delay(3);
+  _bl_step = 0;
+  blApply(16);
 
   // display on its own HSPI handle, same wiring pattern as stock MeshCore T-Deck build
   // (MISO is attached once here so the SD card can share the bus without re-routing
@@ -132,14 +136,77 @@ void DeckHW::push() {
   }
 }
 
+// Brightness setting (0..255) to a backlight chip level (0 = off, 1..16).
+static uint8_t blStepFor(uint8_t level) {
+  if (level == 0) return 0;
+  if (level <= 30) return 1;
+  return (uint8_t)(1 + ((level - 30) * 15 + 112) / 225);   // 30 -> 1, 255 -> 16
+}
+
+// The backlight chip counts pulses: high turns it on at full (16), each short
+// low pulse (well under 0.5 ms) steps it down one level, wrapping from 1 back
+// to 16, and holding the pin low for over 2.5 ms turns it off. Driving it with
+// PWM, as before, sends thousands of step pulses a second, so it ended up at
+// whatever level the count happened to land on. That made brightness random
+// and could leave the screen dim or dark until brightness was set again.
+void DeckHW::blApply(uint8_t step) {
+  if (step > 16) step = 16;
+  if (step == _bl_step) return;
+  if (step == 0) {
+    digitalWrite(TDECK_TFT_BL, LOW);
+    delay(3);
+    _bl_step = 0;
+    return;
+  }
+  if (_bl_step == 0) {
+    digitalWrite(TDECK_TFT_BL, HIGH);
+    delayMicroseconds(30);
+    _bl_step = 16;
+  }
+  int pulses = (16 + _bl_step - step) % 16;
+  static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+  portENTER_CRITICAL(&mux);      // an interrupt must not stretch a low pulse
+  for (int i = 0; i < pulses; i++) {
+    digitalWrite(TDECK_TFT_BL, LOW);
+    delayMicroseconds(1);
+    digitalWrite(TDECK_TFT_BL, HIGH);
+    delayMicroseconds(1);
+  }
+  portEXIT_CRITICAL(&mux);
+  _bl_step = step;
+}
+
 void DeckHW::setBacklight(uint8_t level) {
   _bl_level = level;
-  if (_disp_on) ledcWrite(1, level);
+  if (_disp_on) blApply(blStepFor(level));
+}
+
+// Keyboard backlight. The keyboard's own firmware takes two commands:
+// 0x01 <duty> sets the light now, 0x02 <duty> sets the level Alt+B turns on
+// (it only accepts > 30). Alt+B keeps toggling the light on the keyboard itself.
+#define KB_CMD_LIGHT      0x01
+#define KB_CMD_ALTB_LEVEL 0x02
+
+void DeckHW::kbWrite(uint8_t cmd, uint8_t val) {
+  Wire.beginTransmission((uint8_t)TDECK_KB_ADDR);
+  Wire.write(cmd);
+  Wire.write(val);
+  Wire.endTransmission();
+}
+
+void DeckHW::setKbLight(uint8_t duty) {
+  _kb_duty = duty;
+  if (duty > 30) kbWrite(KB_CMD_ALTB_LEVEL, duty);
+  kbWrite(KB_CMD_LIGHT, _disp_on ? duty : 0);
+  // At power-on the keyboard's own chip can still be starting up and switch its
+  // light off after this first write, so send it again a few times.
+  if (millis() < 20000) { _kb_resend = 4; _kb_resend_at = millis() + 1500; }
 }
 
 void DeckHW::displayOff() {
   if (_disp_on) {
-    ledcWrite(1, 0);
+    if (_kb_duty) kbWrite(KB_CMD_LIGHT, 0);   // don't leave the keys lit all night
+    blApply(0);
     _tft->enableSleep(true);
     _disp_on = false;
   }
@@ -151,7 +218,8 @@ void DeckHW::displayOn() {
     delay(5);
     _disp_on = true;
     push();
-    ledcWrite(1, _bl_level);
+    blApply(blStepFor(_bl_level));
+    if (_kb_duty) kbWrite(KB_CMD_LIGHT, _kb_duty);
   }
 }
 
@@ -163,6 +231,13 @@ uint8_t DeckHW::readKey() {
   uint32_t now = millis();
   if (now - _last_kb_read < 16) return 0;
   _last_kb_read = now;
+
+  if (_kb_resend && (int32_t)(now - _kb_resend_at) >= 0) {
+    _kb_resend--;
+    _kb_resend_at = now + 1500;
+    if (_kb_duty > 30) kbWrite(KB_CMD_ALTB_LEVEL, _kb_duty);
+    kbWrite(KB_CMD_LIGHT, _disp_on ? _kb_duty : 0);
+  }
 
   if (Wire.requestFrom((uint8_t)TDECK_KB_ADDR, (uint8_t)1) != 1) return 0;
   if (Wire.available()) {
