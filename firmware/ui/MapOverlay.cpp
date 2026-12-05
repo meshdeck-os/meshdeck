@@ -3,13 +3,15 @@
 #include <math.h>
 
 // ---- layout (draw and hit-testing must agree) ----
-static const char* const ITEMS[] = { "GPS info", "Center on me", "Set my position here" };
+static const char* const ITEMS[] = { "GPS info", "Center on me", "Set my position here",
+                                     "Drop pin here", "Pins...", "Start trail", "Trails..." };
 static const int N_ITEMS = sizeof(ITEMS) / sizeof(ITEMS[0]);
+#define ITEM_TRAIL 5                     // "Start trail" / "Stop trail" (roadmap 14)
 
-#define MENU_RH  26
+#define MENU_RH  22
 #define MENU_W   240
 #define MENU_X   ((SCREEN_W - MENU_W) / 2)
-#define MENU_Y   (STATUS_H + 30)
+#define MENU_Y   (STATUS_H + 14)
 #define MENU_H   (N_ITEMS * MENU_RH + 16)
 
 #define CHIP_W   42
@@ -50,11 +52,12 @@ void MapOverlay::drawMenu(UITask& ui) {
     bool on = (i == _sel);
     if (on) c.fillRoundRect(MENU_X + 4, ry, MENU_W - 8, MENU_RH - 4, 4, C_BG_ALT);
     c.setTextColor(on ? C_ACCENT : C_FG_FAINT);
-    c.setCursor(MENU_X + 12, ry + 7);
+    c.setCursor(MENU_X + 12, ry + 5);
     c.print(i + 1);
-    c.setTextColor(on ? C_FG : C_FG_DIM);
-    c.setCursor(MENU_X + 28, ry + 7);
-    c.print(ITEMS[i]);
+    const bool stop = i == ITEM_TRAIL && ui.trails.recording();
+    c.setTextColor(stop ? C_RED : (on ? C_FG : C_FG_DIM));
+    c.setCursor(MENU_X + 28, ry + 5);
+    c.print(stop ? "Stop trail" : ITEMS[i]);
   }
   c.setTextColor(C_FG_FAINT);
   c.setCursor(8, SCREEN_H - 12);
@@ -137,7 +140,92 @@ void MapOverlay::run(UITask& ui, int item, double& clat, double& clon) {
     case 2:   // Set my position here
       openPick();
       break;
+    case 3:   // Drop pin here (at the crosshair)
+      close();
+      ui.dropPin(clat, clon);
+      break;
+    case 4:   // Pins...
+      close();
+      ui.go(SCR_PINS);
+      break;
+    case ITEM_TRAIL:   // Start / Stop trail
+      close();
+      if (ui.trails.recording()) {
+        ui.trails.stop(ui);
+      } else if (const char* err = ui.trails.start(ui)) {
+        ui.toast(err, C_RED);
+      } else {
+        ui.toast(ui.gpsFix() ? "Recording trail" : "Recording: waiting for GPS", C_GREEN);
+      }
+      break;
+    case 6:   // Trails...
+      close();
+      ui.go(SCR_TRAILS);
+      break;
   }
+}
+
+// ---------------------------------------------------------------- pins
+
+#define PIN_HEAD_DY 10      // head centre above the tip
+#define PIN_HIT_R   13
+
+uint16_t MapOverlay::pinColor(uint8_t type) {
+  switch (type) {
+    case WP_CAMP:  return RGB565(70, 170, 70);
+    case WP_TRAIL: return C_YELLOW;
+    case WP_RPT:   return C_PURPLE;
+    default:       return C_RED;
+  }
+}
+
+void MapOverlay::drawPinIcon(GFXcanvas16& c, int x, int y, uint8_t type, uint16_t outline) {
+  const uint16_t col = pinColor(type);
+  const int hy = y - PIN_HEAD_DY;
+  c.fillCircle(x, hy, 6, outline);                       // contrast ring first
+  c.fillTriangle(x - 5, hy + 2, x + 5, hy + 2, x, y + 1, outline);
+  c.fillTriangle(x - 4, hy + 2, x + 4, hy + 2, x, y - 1, col);
+  c.fillCircle(x, hy, 5, col);
+  c.fillCircle(x, hy, 1, outline);
+}
+
+static void pinXY(const Waypoint& w, double clat, double clon, float scale, int& x, int& y) {
+  double ys = scale / cos(clat * 0.017453292519943295);
+  x = (int)lround((w.lon / 1000000.0 - clon) * scale) + SCREEN_W / 2;
+  y = SCREEN_H / 2 - (int)lround((w.lat / 1000000.0 - clat) * ys);
+}
+
+void MapOverlay::drawPins(UITask& ui, double clat, double clon, float scale, bool labels,
+                          uint16_t outline, uint16_t halo) {
+  GFXcanvas16& c = ui.cv();
+  c.setTextSize(1);
+  for (int i = 0; i < ui.pins.count(); i++) {
+    const Waypoint* w = ui.pins.at(i);
+    int x, y;
+    pinXY(*w, clat, clon, scale, x, y);
+    if (x < -20 || x > SCREEN_W + 20 || y < -10 || y > SCREEN_H + 20) continue;
+    drawPinIcon(c, x, y, w->type, outline);
+    if (labels) {
+      c.setTextColor(halo);
+      c.setCursor(x + 9, y - PIN_HEAD_DY - 2);
+      c.print(w->name);
+      c.setTextColor(pinColor(w->type));
+      c.setCursor(x + 8, y - PIN_HEAD_DY - 3);
+      c.print(w->name);
+    }
+  }
+}
+
+int MapOverlay::pinAt(UITask& ui, int px, int py, double clat, double clon, float scale) {
+  int best = -1, best_d2 = PIN_HIT_R * PIN_HIT_R + 1;
+  for (int i = 0; i < ui.pins.count(); i++) {
+    int x, y;
+    pinXY(*ui.pins.at(i), clat, clon, scale, x, y);
+    int dx = px - x, dy = py - (y - PIN_HEAD_DY / 2);   // anywhere from tip to head
+    int d2 = dx * dx + dy * dy;
+    if (d2 < best_d2) { best_d2 = d2; best = i; }
+  }
+  return best;
 }
 
 void MapOverlay::confirmPick(UITask& ui, double clat, double clon) {

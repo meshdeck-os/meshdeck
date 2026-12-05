@@ -322,6 +322,9 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   if (set.touch_map == 0) set.touch_map = 2;
   applySettings();
 
+  pins.load(hw);                       // map pins: SPIFFS, or the SD mirror (#25)
+  trails.begin(hw);                    // close a trail cut off by a power loss (roadmap 14)
+
   // WiFi: reconnect to the saved network on boot (T-Deck Plus)
   loadWifi();
   if (_wifi_want && _wifi_ssid[0]) { WiFi.mode(WIFI_STA); WiFi.begin(_wifi_ssid, _wifi_pass); }
@@ -351,6 +354,8 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   _screens[SCR_CHANNELS]  = new ChannelsScreen(*this);
   _screens[SCR_VOICE]     = new VoiceScreen(*this);
   _screens[SCR_GPS]       = new GpsInfoScreen(*this);
+  _screens[SCR_PINS]      = new PinsScreen(*this);
+  _screens[SCR_TRAILS]    = new TrailsScreen(*this);
 
 
   termLog(C_TERM_SYS, "MeshDeck v%s on MeshCore %s", MESHDECK_VERSION, FIRMWARE_VERSION);
@@ -1659,6 +1664,24 @@ void UITask::openMap(MapReq req) {
   else go(_last_map);
 }
 
+void UITask::openMapAt(double lat, double lon) {
+  _map_goto_lat = lat;
+  _map_goto_lon = lon;
+  openMap(MAPREQ_GOTO);
+}
+
+void UITask::dropPin(double lat, double lon) {
+  if (pins.full()) { toast("Pin list full (50) - delete one first", C_YELLOW); return; }
+  static_cast<PinsScreen*>(_screens[SCR_PINS])->requestNew(lat, lon);
+  go(SCR_PINS);
+}
+
+void UITask::openPin(int idx) {
+  if (!pins.at(idx)) return;
+  static_cast<PinsScreen*>(_screens[SCR_PINS])->requestPin(idx);
+  go(SCR_PINS);
+}
+
 int UITask::meshBars() const {
   uint32_t now = epochNow();
   int n = 0;
@@ -1841,6 +1864,18 @@ void UITask::drawStatusBar(const char* title) {
     c.setCursor(x, 5);
     c.print("B");
   }
+  // recording a trail (roadmap 14): "REC" when there's room left of the
+  // markers, else just the red dot
+  if (trails.recording()) {
+    const bool word = x - 30 > SCREEN_W / 2 + 18;   // clear of the clock
+    x -= word ? 30 : 10;
+    c.fillCircle(x + 3, 9, 3, C_RED);
+    if (word) {
+      c.setTextColor(C_RED);
+      c.setCursor(x + 9, 5);
+      c.print("REC");
+    }
+  }
 }
 
 // ---------------------------------------------------------------- main loop
@@ -2009,6 +2044,9 @@ void UITask::loop() {
       _gps_fix_lat = loc->getLatitude() / 1000000.0;
       _gps_fix_lon = loc->getLongitude() / 1000000.0;
     }
+    // trail recording runs whatever is on screen (and with the screen off)
+    if (trails.tick(*this) && (_cur == SCR_MAP || _cur == SCR_NEWMAPS) && hw.isDisplayOn())
+      _dirty = true;                     // the map's trail banner changed
     _screens[_cur]->tick1s();
 #ifdef MESHDECK_BETA
     // Ring timeout / Codec2 finish while user is on another screen (incoming)

@@ -208,6 +208,9 @@ private:
   char   _info_place[24] = {0};
   char   _info_coord[32] = {0};
   uint32_t _info_opened = 0;
+  int    _info_pin = -1;                  // pin under the long-press, -1 = a map spot
+  double _info_lat = 0, _info_lon = 0;    // the long-pressed spot ("Drop pin" puts it here)
+  void   infoPinAction();                 // the card's Drop pin / Open pin button
   MapOverlay _ov;                      // map menu + "set my position" pick mode
   bool zoomBy(int dir);
 };
@@ -409,6 +412,87 @@ private:
   int  nActions() const;
   void runAction(int i);
   int  _sel = 0;
+};
+
+// Map pins (#25 phase 2): list, per-pin actions, and the name/type editor.
+// Opened from the map menu ("Pins..."), by dropping a pin, or by long-pressing one.
+class PinsScreen : public Screen {
+public:
+  PinsScreen(UITask& u) : Screen(u) {}
+  void requestNew(double lat, double lon);   // next enter(): editor for a new pin here
+  void requestPin(int idx);                  // next enter(): that pin's actions
+  void enter() override;
+  void draw() override;
+  bool key(uint8_t c) override;
+  bool nav(NavEvent e) override;
+  bool touch(const TouchEvent& e) override;
+private:
+  enum Mode : uint8_t { LIST = 0, ACTIONS, EDIT, CHANNEL, CONFIRM_DEL, CONFIRM_POS };
+  enum Req  : uint8_t { REQ_NONE = 0, REQ_NEW, REQ_PIN };
+  void sortList();
+  int  cur() const;                          // pins index of the selected row, -1 none
+  void openActions(int idx);
+  void runAction(int a);
+  void startEdit(int idx);                   // -1 = the new pin at _new_lat/_new_lon
+  void saveEdit();
+  void cancelEdit();
+  void setType(uint8_t t);
+  void setMyPos();
+  void shareTo(int mesh_idx);
+  void closeSub();                           // leave a sub-mode (or the screen, if we came for one pin)
+  void drawList();
+  void drawActions();
+  void drawEdit();
+  void drawChannels();
+  void drawConfirm(const char* title, const char* line1, const char* line2, const char* ok);
+  int  listRows() const;
+
+  Mode   _mode = LIST;
+  Req    _req = REQ_NONE;
+  int    _req_idx = -1;
+  bool   _direct = false;                    // opened for one pin: back returns to the map
+  bool   _swallow_release = false;           // ignore the lift of the long-press that opened us
+  int    _ord[WP_MAX];                       // display order -> pins index
+  int    _sel = 0, _top = 0, _drag_acc = 0;
+  int    _act = 0;                           // ACTIONS / CHANNEL selection
+  int    _pin = -1;                          // pin being acted on / edited (-1 = new)
+  double _new_lat = 0, _new_lon = 0;
+  char   _name[WP_NAME_MAX + 1];
+  uint8_t _type = WP_PIN;
+  bool   _fresh = false;                     // name is still the default: typing replaces it
+};
+
+// Trails (roadmap 14): past GPS trails on the SD card. Show one on the map, or
+// delete it. Opened from the map menu ("Trails...").
+class TrailsScreen : public Screen {
+public:
+  TrailsScreen(UITask& u) : Screen(u) {}
+  void enter() override;
+  void leave() override;
+  void draw() override;
+  bool key(uint8_t c) override;
+  bool nav(NavEvent e) override;
+  bool touch(const TouchEvent& e) override;
+private:
+  enum Mode : uint8_t { LIST = 0, ACTIONS, CONFIRM_DEL };
+  static constexpr int MAX = 40;
+  void reload();
+  const TrailInfo* cur() const { return (_list && _sel >= 0 && _sel < _n) ? &_list[_sel] : nullptr; }
+  bool isLive(const TrailInfo* t) const;
+  bool isShown(const TrailInfo* t) const;
+  int  nActions() const { return 2; }
+  const char* actionLabel(int i) const;
+  void runAction(int i);
+  void doDelete();
+  void drawList();
+  void drawActions();
+  void drawConfirm();
+  int  listRows() const;
+  Mode _mode = LIST;
+  TrailInfo* _list = nullptr;              // allocated while the screen is open
+  int  _n = 0;
+  bool _sd = true;
+  int  _sel = 0, _top = 0, _act = 0, _drag_acc = 0;
 };
 
 // SOS beacon. Idle: pick the channel, see the exact message, then press Start.
