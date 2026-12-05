@@ -72,11 +72,12 @@ static bool g_mic_started = false;
 static bool mic_i2s_start();
 static void mic_i2s_stop();
 static bool es7210_config();
-// ES7210 MIC3/4 PGA gain step (register low nibble): 0x0E = 37.5 dB, the
-// LilyGo default and what calls have always used. The voice self-test can
-// step it (G) to find a cleaner level; it applies from the next recording,
-// to calls too, until restart.
-static uint8_t g_mic_gain = 0x0E;
+// ES7210 MIC3/4 PGA gain step (register low nibble). The LilyGo default,
+// 37.5 dB (0x0E), clipped and hissed on a T-Deck Plus; 24 dB (0x08) sounded
+// clearest in the self-test, so it is the default for calls and the
+// self-test. G in the self-test steps it to compare; that applies from the
+// next recording, to calls too, until restart.
+static uint8_t g_mic_gain = 0x08;
 static const char* micGainName(uint8_t g) {
   static const char* N[16] = { "0", "3", "6", "9", "12", "15", "18", "21",
                                "24", "27", "30", "33", "34.5", "36", "37.5", "37.5" };
@@ -2825,7 +2826,7 @@ static int      g_st_npkts       = 0;
 static uint16_t g_st_pkt_len[ST_PKT_SLOTS];
 static int      g_st_c2_bytes    = 0;
 static int      g_st_rec_peak    = 0;
-static uint8_t  g_st_take_gain   = 0x0E;   // mic gain the current take was recorded at
+static uint8_t  g_st_take_gain   = 0x08;   // mic gain the current take was recorded at
 static uint8_t  g_st_res_mode    = ST_MODE_CALL;  // index into ST_MODES
 static int      g_st_res_spf = 0, g_st_res_bpf = 0, g_st_res_bits = 0;
 static int      g_st_res_fpp = 0, g_st_res_frames = 0;  // frames per packet / in the take
@@ -3498,7 +3499,7 @@ bool VoiceScreen::selfTestKey(uint8_t k) {
     ui.requestDraw();
     return true;
   }
-  if (k == 'g' || k == 'G') {                   // mic gain: next lower step, wraps to 37.5
+  if (k == 'g' || k == 'G') {                   // mic gain: next lower step, wraps to 37.5 dB
     static const uint8_t STEPS[] = { 0x0E, 0x0B, 0x0A, 0x09, 0x08, 0x07, 0x06, 0x04 };
     const int ns = sizeof(STEPS) / sizeof(STEPS[0]);
     int at = 0;
