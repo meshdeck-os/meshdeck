@@ -444,6 +444,45 @@ private:
   int  _sel = 0;
 };
 
+// Files (roadmap 36): the SD card's folders and files. Measure (S) and delete
+// (D) on the device; with WiFi + Remote screen on, also list, download,
+// upload and delete from a browser at http://<ip>/files with the code shown.
+// SD work is time-sliced from poll(), called by UITask::loop while Files is
+// the current screen. Everything lives in FilesScreen.cpp.
+class FilesScreen : public Screen {
+public:
+  FilesScreen(UITask& u) : Screen(u) {}
+  void enter() override;
+  void leave() override;
+  void draw() override;
+  bool key(uint8_t c) override;
+  bool nav(NavEvent e) override;
+  bool touch(const TouchEvent& e) override;
+  void tick1s() override;
+  void poll();                    // one slice of SD work / download streaming
+private:
+  enum Mode : uint8_t { LIST = 0, CONFIRM, CONFIRM_BK };
+  bool hasUp() const;             // not at the card's root: row 0 is ".."
+  int  rows() const;
+  void open(int row);
+  void goUp();
+  void askDelete();
+  void startDelete();
+  void startSize();
+  void startRemote();
+  void countFree();
+  void drawList();
+  void drawConfirm();
+  void drawJob();
+  Mode _mode = LIST;
+  int  _sel = 0, _top = 0, _drag_acc = 0;
+  bool _dragged = false, _armed = false;   // touch: first tap selects, second opens
+  uint32_t _last_draw = 0;
+};
+// Adds the /files page and API to the remote screen's web server (WebScreen.cpp).
+void filesWebRoutes(UITask& ui, WebServer& web);
+
+
 // Map pins (#25 phase 2): list, per-pin actions, and the name/type editor.
 // Opened from the map menu ("Pins..."), by dropping a pin, or by long-pressing one.
 class PinsScreen : public Screen {
