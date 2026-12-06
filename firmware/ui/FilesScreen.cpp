@@ -668,7 +668,7 @@ async function upload(){
    let off=0;
    do{const end=Math.min(off+CH,f.size);
     for(let t=1;;t++){
-     try{await api('up',{path:p,off:off,total:f.size,over:over},{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f.slice(off,end)});break}
+     try{await api('up',{},{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Code':code,'X-Path':encodeURIComponent(p),'X-Off':''+off,'X-Total':''+f.size,'X-Over':''+over},body:f.slice(off,end)});break}
      catch(e){if(t>=3||(e.st&&e.st<500))throw e;await wait(1500)}}
     off=end;say('Uploading '+f.name+': '+(f.size?Math.floor(off*100/f.size):100)+'% of '+fmt(f.size))
    }while(off<f.size)}
@@ -742,7 +742,9 @@ static void sendErr(int st, const char* msg, const char* need = nullptr) {
 }
 
 // 0 = allowed, else the HTTP status to refuse with (and why)
-static int authCheck(const char** why) {
+// hdr_only: an upload's raw body is handed over before the server reads the
+// query string, so arg() still holds the previous request's values there.
+static int authCheck(const char** why, bool hdr_only = false) {
   if (!g || !g_ui || g_ui->current() != SCR_FILES || !g->code[0]) {
     *why = "Open the Files app on the device first";
     return 403;
@@ -752,7 +754,7 @@ static int authCheck(const char** why) {
     g->lock_until = 0;
   }
   String c = g_web->header("X-Code");
-  if (!c.length()) c = g_web->arg("code");
+  if (!c.length() && !hdr_only) c = g_web->arg("code");
   if (c.length() != 6 || strcmp(c.c_str(), g->code) != 0) {
     if (++g->wrong >= 5) {
       g->wrong = 0;
@@ -915,22 +917,46 @@ static void upClose() {
   g->up_open = false;
 }
 
+// %XX decoding for the X-Path header (the page sends encodeURIComponent)
+static bool pctDecode(const String& in, char* out, size_t n) {
+  size_t o = 0;
+  for (size_t i = 0; i < in.length(); i++) {
+    char ch = in[i];
+    if (ch == '%') {
+      if (i + 2 >= in.length()) return false;          // needs two hex digits
+      const char hx[3] = { in[i + 1], in[i + 2], 0 };
+      if (!isxdigit((unsigned char)hx[0]) || !isxdigit((unsigned char)hx[1])) return false;
+      ch = (char)strtol(hx, nullptr, 16);
+      if (!ch) return false;                           // no %00 cutting the name short
+      i += 2;
+    }
+    if (o + 1 >= n) return false;
+    out[o++] = ch;
+  }
+  out[o] = 0;
+  return true;
+}
+
 static void upStart() {
   s_up_st = 0;
   s_up_err[0] = 0;
   s_up_done = false;
   s_up_have = 0;
   const char* why = "";
-  int st = authCheck(&why);
+  // everything comes from headers: see authCheck()
+  int st = authCheck(&why, true);
   if (st) { upErr(st, why); return; }
   if (g->up_open) upClose();
-  char path[FM_PATH];
-  if (!normPath(g_web->arg("path").c_str(), path)) { upErr(400, "Bad path"); return; }
+  char raw_path[FM_PATH], path[FM_PATH];
+  if (!pctDecode(g_web->header("X-Path"), raw_path, sizeof(raw_path)) || !normPath(raw_path, path)) {
+    upErr(400, "Bad path");
+    return;
+  }
   const char* base = baseName(path);
   if (!base[0]) { upErr(400, "Bad file name"); return; }
-  const uint64_t off = strtoull(g_web->arg("off").c_str(), nullptr, 10);
-  const uint64_t total = strtoull(g_web->arg("total").c_str(), nullptr, 10);
-  const bool over = g_web->arg("over") == "1";
+  const uint64_t off = strtoull(g_web->header("X-Off").c_str(), nullptr, 10);
+  const uint64_t total = strtoull(g_web->header("X-Total").c_str(), nullptr, 10);
+  const bool over = g_web->header("X-Over") == "1";
   if (off > total) { upErr(400, "Bad offset"); return; }
   if (total > FM_FILE_MAX) { upErr(413, "The SD card (FAT32) can't hold files of 4 GB or more"); return; }
   if (g->job.kind == FJ_DEL) { upErr(409, "The device is deleting - try again when it's done"); return; }
@@ -1084,8 +1110,8 @@ static void apiDel() {
 void filesWebRoutes(UITask& ui, WebServer& web) {
   g_ui = &ui;
   g_web = &web;
-  static const char* hdrs[] = { "X-Code", "Content-Type" };
-  web.collectHeaders(hdrs, 2);
+  static const char* hdrs[] = { "X-Code", "Content-Type", "X-Path", "X-Off", "X-Total", "X-Over" };
+  web.collectHeaders(hdrs, 6);
   web.on("/files", HTTP_GET, []() { g_web->send_P(200, "text/html", FILES_PAGE); });
   web.on("/files/api/list", HTTP_GET, apiList);
   web.on("/files/api/get", HTTP_GET, apiGet);
