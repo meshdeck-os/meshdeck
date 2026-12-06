@@ -195,7 +195,7 @@ void SettingsScreen::draw() {
       case SI_ALWAYS:  strcpy(v, ui.set.always_on ? "on" : "off"); break;
       case SI_LOCK: {
         uint8_t m = ui.lock() ? ui.lock()->mode() : LOCK_OFF;
-        strcpy(v, m == LOCK_PIN ? "on with PIN" : m == LOCK_ON ? "on" : "off");
+        strcpy(v, m == LOCK_PIN ? "on with PIN" : m == LOCK_ON ? "on, no PIN" : "off");
         break;
       }
       case SI_LOCKPIN: strcpy(v, ui.lock() && ui.lock()->hasPin() ? "set  >" : "not set  >"); break;
@@ -283,7 +283,7 @@ void SettingsScreen::draw() {
   }
   else if (item == SI_PATHMODE) c.print("L/R=change  must match your local mesh");
   else if (item == SI_TZ) c.print(ui.set.tz_zone ? "enter=choose a zone" : "enter=choose a zone  L/R=offset");
-  else if (item == SI_LOCK) c.print("L/R=off/on/PIN  shows on wake; 0 on Home");
+  else if (item == SI_LOCK) c.print("L/R=off / no PIN / with PIN  0 on Home locks");
   else if (item == SI_LOCKPIN) c.print("enter=set a 4-digit PIN (turns PIN lock on)");
   else if (_touch_hint) {
     if (item >= 0 && isTextItem(item)) c.print("tap again=edit  drag=scroll");
@@ -350,7 +350,16 @@ void SettingsScreen::adjust(int dir) {
     case SI_BIGTEXT: ui.set.ui_flags ^= UIF_BIGTEXT; break;
     case SI_ALWAYS: ui.set.always_on = !ui.set.always_on; break;
     case SI_LOCK:   // own file (/lock.cfg): nothing in DeckSettings/NodePrefs to save
-      if (LockScreen* lk = ui.lock()) lk->setMode((uint8_t)((lk->mode() + (dir > 0 ? 1 : 2)) % 3));
+      if (LockScreen* lk = ui.lock()) {
+        const uint8_t before = lk->mode();
+        lk->setMode((uint8_t)((before + (dir > 0 ? 1 : 2)) % 3));
+        // say what the choice means: "on" alone is easy to read as "PIN on"
+        // (a PIN still to be set opens its keypad instead, so no toast then)
+        if (lk->mode() != before)
+          ui.toast(lk->mode() == LOCK_PIN ? "Lock on: the PIN is needed to unlock"
+                   : lk->mode() == LOCK_ON ? "Lock on, no PIN: a click unlocks"
+                                           : "Lock screen off", C_CYAN);
+      }
       return;
     case SI_SOUND:  ui.set.sounds = !ui.set.sounds; ui.hw.setSound(ui.set.sounds, ui.set.volume); break;
     case SI_VOL:
