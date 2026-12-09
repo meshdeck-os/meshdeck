@@ -82,7 +82,7 @@ Rendered at the T-Deck's native 320×240 display resolution.
 **Extras MeshOS doesn't have**
 - **BLE companion mode still works** - pair the official MeshCore phone app any time (PIN 123456)
 - Open source: every feature is editable C++
-- Firmware update from SD card (`firmware.bin` on card → Settings → Update)
+- Firmware update without a cable: from a browser over WiFi, or `firmware.bin` on the SD card (Settings → Update firmware)
 
 ## Layout
 

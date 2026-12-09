@@ -66,15 +66,32 @@ Every time you push a change, the firmware rebuilds and the flasher page updates
 itself with the new version. The compiled binaries are also downloadable from the
 Actions run (meshdeck-firmware artifact) if you prefer manual flashing.
 
-## Updating later — no computer at all
+## Updating later — no cable needed
 
-Once MeshDeck is on the device you can update from an SD card (the first install
-still has to be the flasher above — SD updates only work once MeshDeck is running):
+Once MeshDeck is on the device you can update it without a cable (the first
+install still has to be the flasher above). Both ways use the **app image**,
+**https://meshdeck-os.github.io/meshdeck/meshdeck.bin** — not `meshdeck-full.bin`,
+which is refused. Settings, contacts, channels and messages are kept.
 
-1. Download the latest app image: **https://meshdeck-os.github.io/meshdeck/meshdeck.bin**
-   (the browser saves it as `firmware.bin`).
-2. Copy `firmware.bin` to the root of a FAT32 SD card and insert it.
-3. On the device choose **Settings → Update firmware from SD**. It flashes and reboots.
+**From a browser over WiFi**
+
+1. Download `meshdeck.bin` on a phone or computer on the same WiFi as the T-Deck.
+2. On the device connect WiFi (WiFi app), then open **Settings → Update firmware**
+   and press **W** to turn on the Remote screen. It shows an address and a code.
+3. Open `http://<address>/update` in the browser, type the code, choose
+   `meshdeck.bin` and press **Install**. The page shows the version in the file
+   and asks before it starts; the device restarts when it is done.
+
+**From an SD card**
+
+1. Copy `meshdeck.bin` to the root of a FAT32 SD card as `firmware.bin`.
+2. On the device choose **Settings → Update firmware**, press **S**, then Enter.
+
+The new version is written next to the running one and only takes over once it
+has all arrived and passed ESP-IDF's image check. If the transfer stops, the
+file is wrong, or the power goes, the device keeps the version it had. Only
+MeshDeck builds that include this screen are accepted this way; for anything
+else (or to go back to an older version) use the flasher.
 
 ## SD card maps
 

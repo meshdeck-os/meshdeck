@@ -482,6 +482,37 @@ private:
 // Adds the /files page and API to the remote screen's web server (WebScreen.cpp).
 void filesWebRoutes(UITask& ui, WebServer& web);
 
+// Update firmware (Settings): install a MeshDeck update without a cable, from
+// a browser at http://<ip>/update (WiFi + Remote screen, with the code shown)
+// or from /firmware.bin on the SD card. Written to the other app slot and
+// switched to only when complete and verified. Everything lives in
+// UpdateScreen.cpp; poll() is called by UITask::loop while it's on screen.
+class UpdateScreen : public Screen {
+public:
+  UpdateScreen(UITask& u) : Screen(u) {}
+  void enter() override;
+  void leave() override;
+  void draw() override;
+  bool key(uint8_t c) override;
+  bool nav(NavEvent e) override;
+  void tick1s() override;
+  void poll();                    // restart when installed, SD slices, browser timeout
+private:
+  void askSD();
+  void startSD();
+  void sdSlice();
+  void cancel();
+  void startRemote();
+  void drawIdle();
+  void drawConfirm();
+  void drawBusy();
+  bool _confirm = false;          // "Install from SD?"
+  uint32_t _sd_size = 0;
+  uint32_t _last_draw = 0;
+};
+// Adds the /update page and API to the remote screen's web server (WebScreen.cpp).
+void updateWebRoutes(UITask& ui, WebServer& web);
+
 
 // Map pins (#25 phase 2): list, per-pin actions, and the name/type editor.
 // Opened from the map menu ("Pins..."), by dropping a pin, or by long-pressing one.
