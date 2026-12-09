@@ -296,6 +296,7 @@ static int authCheck(const char** why, bool hdr_only = false) {
     *why = "Open Settings > Update firmware on the device first";
     return 403;
   }
+  if (u_ui->lockShowing()) { *why = "The device is locked - unlock it first"; return 423; }
   if (s.lock_until) {
     if ((int32_t)(millis() - s.lock_until) < 0) { *why = "Too many wrong codes - wait 30 seconds"; return 429; }
     s.lock_until = 0;
