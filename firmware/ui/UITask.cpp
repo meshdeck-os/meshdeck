@@ -2280,6 +2280,7 @@ void UITask::finishOnboarding() {
 void UITask::toggleSOS() {
   if (_sos_active) {
     _sos_active = false;
+    _sos_pin = false;
     _sos_chan = 0;
     toast("SOS cancelled", C_YELLOW);
     termLog(C_TERM_SYS, "SOS cancelled");
@@ -2289,16 +2290,22 @@ void UITask::toggleSOS() {
   startSOSHere(0);          // Public
 }
 
-bool UITask::startSOSHere(int channel_idx) {
-  if (set.sos_disabled) { toast("SOS is disabled in Settings", C_YELLOW); return false; }
-  if (_sos_active) return false;
+// Shared checks for both kinds of SOS. Returns false (with a toast) if it can't start.
+static bool sosCanStart(UITask& ui, MyMesh* mesh, int channel_idx, bool active) {
+  if (ui.set.sos_disabled) { ui.toast("SOS is disabled in Settings", C_YELLOW); return false; }
+  if (active) { ui.toast("An SOS is already active", C_YELLOW); return false; }
   ChannelDetails ch;
   if (channel_idx < 0 || !mesh || !mesh->getChannel(channel_idx, ch)) {
-    toast("No such channel", C_RED);
+    ui.toast("No such channel", C_RED);
     return false;
   }
+  return true;
+}
+
+bool UITask::startSOSHere(int channel_idx) {
+  if (!sosCanStart(*this, mesh, channel_idx, _sos_active)) return false;
   // Require a real location before the beacon can arm: a live GPS fix if a
-  // module is connected, otherwise the manual position from Settings.
+  // module is connected, otherwise the manual position.
   double lat, lon;
   if (!ownPos(lat, lon)) {
     toast("Set a location first (GPS or manual)", C_YELLOW);
@@ -2306,6 +2313,7 @@ bool UITask::startSOSHere(int channel_idx) {
     _dirty = true;
     return false;
   }
+  _sos_pin = false;
   _sos_chan = channel_idx;
   _sos_active = true;
   hw.chimeError();
@@ -2320,17 +2328,46 @@ void UITask::fmtOwnSOS(char* out, size_t n, double lat, double lon) const {
   snprintf(out, n, "SOS! %s needs help @ %.5f,%.5f", prefs ? prefs->node_name : "?", lat, lon);
 }
 
+void UITask::openSOSFor(int pin_idx) {
+  static_cast<SOSScreen*>(_screens[SCR_SOS])->request(pin_idx);
+  go(SCR_SOS);
+}
+
+void UITask::fmtPinSOS(char* out, size_t n, const char* label, double lat, double lon) const {
+  // The channel already shows who sent it, so the text only says where.
+  snprintf(out, n, "SOS! Help needed at %s @ %.5f,%.5f", label, lat, lon);
+}
+
+bool UITask::startSOSAt(double lat, double lon, const char* label, int channel_idx) {
+  if (!sosCanStart(*this, mesh, channel_idx, _sos_active)) return false;
+  _sos_pin = true;
+  _sos_lat = lat;
+  _sos_lon = lon;
+  StrHelper::strncpy(_sos_label, label, sizeof(_sos_label));
+  sanitizeAscii(_sos_label);
+  _sos_chan = channel_idx;
+  _sos_active = true;
+  hw.chimeError();
+  _sos_last = 0;            // force an immediate first broadcast
+  sendSOSNow();
+  toast("SOS ACTIVE - broadcasting", C_RED);
+  _dirty = true;
+  return true;
+}
+
 void UITask::sendSOSNow() {
   _sos_last = millis();
   char msg[110];
   double lat, lon;
-  if (ownPos(lat, lon)) {
+  if (_sos_pin) {
+    fmtPinSOS(msg, sizeof(msg), _sos_label, _sos_lat, _sos_lon);
+  } else if (ownPos(lat, lon)) {
     fmtOwnSOS(msg, sizeof(msg), lat, lon);
   } else {
     snprintf(msg, sizeof(msg), "SOS! %s needs help (no GPS fix)",
              prefs ? prefs->node_name : "?");
   }
-  sendChannel((uint8_t)_sos_chan, msg);   // Public unless the SOS screen chose another
+  sendChannel((uint8_t)_sos_chan, msg);   // Public unless a pin SOS chose another
   termLog(C_TERM_TX, "%s", msg);
 }
 
