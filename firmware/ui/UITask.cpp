@@ -322,6 +322,8 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   if (set.touch_map == 0) set.touch_map = 2;
   applySettings();
 
+  pins.load(hw);                       // map pins: SPIFFS, or the SD mirror (#25)
+
   // WiFi: reconnect to the saved network on boot (T-Deck Plus)
   loadWifi();
   if (_wifi_want && _wifi_ssid[0]) { WiFi.mode(WIFI_STA); WiFi.begin(_wifi_ssid, _wifi_pass); }
@@ -351,6 +353,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   _screens[SCR_CHANNELS]  = new ChannelsScreen(*this);
   _screens[SCR_VOICE]     = new VoiceScreen(*this);
   _screens[SCR_GPS]       = new GpsInfoScreen(*this);
+  _screens[SCR_PINS]      = new PinsScreen(*this);
 
 
   termLog(C_TERM_SYS, "MeshDeck v%s on MeshCore %s", MESHDECK_VERSION, FIRMWARE_VERSION);
@@ -1659,6 +1662,24 @@ void UITask::openMap(MapReq req) {
   ScreenId under = _stack_len > 0 ? _stack[_stack_len - 1] : SCR_HOME;
   if (under == SCR_MAP || under == SCR_NEWMAPS) back();   // came here from a map
   else go(_last_map);
+}
+
+void UITask::openMapAt(double lat, double lon) {
+  _map_goto_lat = lat;
+  _map_goto_lon = lon;
+  openMap(MAPREQ_GOTO);
+}
+
+void UITask::dropPin(double lat, double lon) {
+  if (pins.full()) { toast("Pin list full (50) - delete one first", C_YELLOW); return; }
+  static_cast<PinsScreen*>(_screens[SCR_PINS])->requestNew(lat, lon);
+  go(SCR_PINS);
+}
+
+void UITask::openPin(int idx) {
+  if (!pins.at(idx)) return;
+  static_cast<PinsScreen*>(_screens[SCR_PINS])->requestPin(idx);
+  go(SCR_PINS);
 }
 
 int UITask::meshBars() const {

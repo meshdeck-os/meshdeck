@@ -34,6 +34,10 @@ void MapScreen::enter() {
   switch (ui.takeMapRequest()) {           // from the GPS Info screen
     case UITask::MAPREQ_CENTER: { double lat, lon; if (ui.ownPos(lat, lon)) { _clat = lat; _clon = lon; } break; }
     case UITask::MAPREQ_PICK:   _ov.openPick(); break;
+    case UITask::MAPREQ_GOTO:                // a pin from the Pins screen
+      ui.mapGotoPoint(_clat, _clon);
+      if (_scale < 64) _scale = 64;
+      break;
     default: break;
   }
 }
@@ -182,6 +186,7 @@ void MapScreen::draw() {
   }
 
   drawNodes();
+  MapOverlay::drawPins(ui, _clat, _clon, _scale, _scale >= 16, C_FG, C_MAP_BG);
 
   // crosshair
   c.drawFastHLine(SCREEN_W / 2 - 5, SCREEN_H / 2, 11, C_FG_DIM);
@@ -203,7 +208,7 @@ void MapScreen::draw() {
   ui.drawStatusBar("Map");
   c.setTextColor(C_FG_FAINT);
   c.setCursor(6, SCREEN_H - 26);
-  c.print("+/- zoom  c centre  m menu");
+  c.print("+/- zoom  c centre  m menu  hold=pin");
   _ov.drawOver(ui, _clat, _clon);
 }
 
@@ -298,6 +303,14 @@ bool MapScreen::touch(const TouchEvent& e) {
     _clat += e.dy / ys;
     if (_clat > 84) _clat = 84;
     if (_clat < -84) _clat = -84;
+    return true;
+  }
+  if (e.kind == TouchEvent::LONG) {
+    // long-press: open the pin under the finger, or drop a new one there
+    int p = MapOverlay::pinAt(ui, e.x, e.y, _clat, _clon, _scale);
+    if (p >= 0) { ui.openPin(p); return true; }
+    double ys = _scale / cos(_clat * 0.0174533);
+    ui.dropPin(_clat - (e.y - SCREEN_H / 2) / ys, _clon + (e.x - SCREEN_W / 2) / _scale);
     return true;
   }
   if (e.kind == TouchEvent::TAP) {
