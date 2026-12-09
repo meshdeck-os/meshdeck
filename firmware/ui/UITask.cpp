@@ -446,6 +446,8 @@ void UITask::applySettings() {
     if (!ok) set.timeout_s = 0;
   }
   hw.setBacklight(set.brightness);
+  if (set.kb_light >= KBL_LEVELS) set.kb_light = 0;
+  if (set.kb_light) hw.setKbLight(kbLightDuty(set.kb_light));   // 0: leave it to Alt+B
   hw.setSound(set.sounds != 0, set.volume);
   hw.setRotationFlip(set.flip != 0);
   hw.setTouchMap(set.touch_map);
