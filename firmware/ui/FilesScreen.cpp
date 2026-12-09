@@ -1270,7 +1270,8 @@ void FilesScreen::startSize() {
 
 void FilesScreen::startRemote() {
   if (ui.wifiState() != 2) { ui.toast("Connect WiFi first (WiFi app)", C_YELLOW); return; }
-  if (!ui.remoteScreenOn()) ui.startRemoteScreen();   // same as WiFi > Remote screen
+  if (ui.remoteScreenOn()) { ui.toast("Remote screen is already on", C_ACCENT); return; }
+  ui.startRemoteScreen();                        // same as WiFi > Remote screen
 }
 
 void FilesScreen::countFree() {
