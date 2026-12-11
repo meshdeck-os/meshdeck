@@ -3049,13 +3049,16 @@ static const RadioPreset PRESETS[] = {
 #define ONB_TOTAL (N_PRESETS + 1)          // + "Keep current"
 #define ONB_ROW_H 26
 #define ONB_TOP   (STATUS_H + 6)
-#define ONB_VIS   ((SCREEN_H - ONB_TOP - 4) / ONB_ROW_H)
+#define ONB_HINT_H 16                      // bottom hint line
+#define ONB_VIS   ((SCREEN_H - ONB_TOP - ONB_HINT_H) / ONB_ROW_H)
+#define ONB_LIST_H (ONB_VIS * ONB_ROW_H)
 
 void OnboardScreen::enter() {
   _phase = 0;
   StrHelper::strncpy(_name, ui.prefs ? ui.prefs->node_name : "", sizeof(_name));
   _nlen = strlen(_name);
   _sel = 0; _top = 0;
+  _drag_acc = 0; _dragged = false;
 }
 void OnboardScreen::draw() {
   GFXcanvas16& c = ui.cv();
@@ -3080,7 +3083,7 @@ void OnboardScreen::draw() {
 
     c.setTextColor(C_FG_FAINT);
     c.setCursor(20, SCREEN_H - 20);
-    c.print("type a name, enter = next");
+    c.print("type a name, then enter or tap = next");
     return;
   }
 
@@ -3115,10 +3118,15 @@ void OnboardScreen::draw() {
 
   // scrollbar
   if (ONB_TOTAL > ONB_VIS) {
-    int bar_h = (SCREEN_H - ONB_TOP) * ONB_VIS / ONB_TOTAL;
-    int bar_y = ONB_TOP + (SCREEN_H - ONB_TOP - bar_h) * _top / (ONB_TOTAL - ONB_VIS);
+    int bar_h = ONB_LIST_H * ONB_VIS / ONB_TOTAL;
+    int bar_y = ONB_TOP + (ONB_LIST_H - bar_h) * _top / (ONB_TOTAL - ONB_VIS);
     c.fillRect(SCREEN_W - 3, bar_y, 2, bar_h, C_FG_FAINT);
   }
+
+  c.setTextColor(C_FG_FAINT);
+  c.setCursor(10, SCREEN_H - 12);
+  c.print(ONB_TOTAL > ONB_VIS ? "tap a preset to choose it, drag to scroll"
+                              : "tap a preset to choose it");
 }
 
 void OnboardScreen::choose(int i) {
@@ -3167,12 +3175,36 @@ bool OnboardScreen::nav(NavEvent e) {
 }
 
 bool OnboardScreen::touch(const TouchEvent& e) {
-  if (e.kind != TouchEvent::TAP) return false;
-  if (_phase == 0) { if (_nlen > 0) { _phase = 1; _sel = 0; _top = 0; } return true; }
+  if (_phase == 0) {
+    if (e.kind != TouchEvent::TAP) return false;
+    if (_nlen > 0) { _phase = 1; _sel = 0; _top = 0; _drag_acc = 0; _dragged = false; }
+    return true;
+  }
+
+  // phase 1: drag scrolls the list, one tap on a row chooses it
+  if (e.kind == TouchEvent::DRAG) {
+    _dragged = true;
+    _drag_acc += e.dy;
+    while (_drag_acc <= -ONB_ROW_H && _top < ONB_TOTAL - ONB_VIS) { _top++; _drag_acc += ONB_ROW_H; }
+    while (_drag_acc >= ONB_ROW_H && _top > 0) { _top--; _drag_acc -= ONB_ROW_H; }
+    if (_top == 0 && _drag_acc > 0) _drag_acc = 0;                       // no overscroll build-up
+    if (_top >= ONB_TOTAL - ONB_VIS && _drag_acc < 0) _drag_acc = 0;
+    if (_sel < _top) _sel = _top;                                         // keep the highlight on screen,
+    if (_sel >= _top + ONB_VIS) _sel = _top + ONB_VIS - 1;                // or draw() would scroll back
+    return true;
+  }
+  if (e.kind == TouchEvent::RELEASE) {
+    _drag_acc = 0; _dragged = false;
+    if (e.dx > 90 && abs(e.dy) < 60) _phase = 0;    // swipe right = back to the name step
+    return true;
+  }
+  if (e.kind != TouchEvent::TAP) return true;
+  if (_dragged) { _dragged = false; _drag_acc = 0; return true; }   // finger moved: not a choice
+  if (e.y < ONB_TOP || e.y >= ONB_TOP + ONB_LIST_H) return true;     // status bar / hint line
   int idx = _top + (e.y - ONB_TOP) / ONB_ROW_H;
   if (idx >= 0 && idx < ONB_TOTAL) {
-    if (idx == _sel) choose(idx);
-    else _sel = idx;
+    _sel = idx;
+    choose(idx);
   }
   return true;
 }

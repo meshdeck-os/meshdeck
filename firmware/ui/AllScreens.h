@@ -377,6 +377,8 @@ private:
   char _name[32];
   int _nlen = 0;
   int _sel = 0, _top = 0;
+  int _drag_acc = 0;         // finger travel not yet turned into a row scroll
+  bool _dragged = false;     // this touch has moved, so its release is not a tap
 };
 
 // ---------------------------------------------------------------- Radio diagnostics
