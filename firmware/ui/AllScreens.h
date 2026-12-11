@@ -268,9 +268,12 @@ public:
   void onLoginFinished(const char* name, bool ok);
   // Repeater scan reply; true if it belongs to our scan (redraw)
   bool onScanReply(const uint8_t* pub_key, int8_t snr_in4, int8_t snr_out4, uint32_t tag);
+  // Reply to an admin request (status / neighbours); true if it was ours (redraw)
+  bool onAdminReply(const uint8_t* pub_key, uint32_t tag, const uint8_t* data, uint8_t len);
   void tick1s() override;
+  bool touch(const TouchEvent& e) override;
 private:
-  enum Mode : uint8_t { MODE_LIST = 0, MODE_LOGIN, MODE_CONSOLE, MODE_SCAN };
+  enum Mode : uint8_t { MODE_LIST = 0, MODE_LOGIN, MODE_CONSOLE, MODE_SCAN, MODE_ADMIN };
   void rebuild();
   void sendLine();
   void openLogin();
@@ -313,6 +316,61 @@ private:
   int _nh = 0, _hsel = 0, _htop = 0;
   uint32_t _scan_tag = 0;
   uint32_t _scan_ms = 0;              // millis() of the last scan, 0 = none yet
+
+  // Repeater admin (after logging in to a repeater): Status, Neighbours and
+  // Actions tabs, plus the console. See RepeatersScreen.cpp.
+  enum AdminTab : uint8_t { TAB_STATUS = 0, TAB_NEIGH, TAB_ACTIONS, TAB_CONSOLE, TAB_COUNT };
+  void addLine(const char* from, const char* text);
+  void openAdmin(uint8_t tab);
+  void adminTab(uint8_t tab);
+  ContactInfo* adminContact();
+  void drawAdmin();
+  bool adminKey(uint8_t k);
+  bool adminNav(NavEvent e);
+  void adminTick();
+  void requestStatus();
+  void requestNeighbours(bool more);
+  void runAction(int idx);
+  void adminCliLine(const char* text);
+  void parseStatus(const uint8_t* d, uint8_t len);
+  void parseNeighbours(const uint8_t* d, uint8_t len);
+  struct RptStatus {
+    uint16_t batt_mv, queue;
+    int16_t noise, rssi, snr4;
+    uint32_t rx, tx, air_tx, up, air_rx, rx_err;
+    bool has_snr, has_air_rx, has_rx_err;
+  };
+  struct Neighbour { uint8_t prefix[6]; char name[20]; int8_t snr4; uint32_t ago; };
+  uint8_t _admin_prefix[6] = {0};
+  bool _admin_bound = false;
+  bool _admin_after_login = false;     // repeater login from this screen: open Status on OK
+  bool _console_from_admin = false;    // console's BACK returns to the admin tabs
+  uint8_t _tab = TAB_STATUS;
+  // Status
+  RptStatus _st;
+  bool _st_valid = false;
+  uint32_t _st_tag = 0, _st_sent_ms = 0, _st_timeout_ms = 0, _st_ms = 0;
+  bool _st_late = false;               // timed out (a late reply is still taken)
+  char _st_err[52] = {0};
+  // Clock from a "clock" / "clock sync" reply (minute resolution)
+  uint32_t _clk_their = 0, _clk_our = 0;
+  // Neighbours
+  static constexpr int NB_MAX = 30;
+  Neighbour _nb[NB_MAX];
+  int _nbn = 0, _nb_total = 0, _nbsel = 0, _nbtop = 0;
+  bool _nb_valid = false;
+  uint32_t _nb_tag = 0, _nb_sent_ms = 0, _nb_timeout_ms = 0, _nb_ms = 0;
+  int _nb_req_off = 0;
+  bool _nb_late = false;
+  char _nb_err[52] = {0};
+  // Actions
+  int _asel = 0;
+  int _aconfirm = -1;                  // action waiting for its second ENTER
+  uint32_t _aconfirm_ms = 0;
+  int _cli_act = -1;                   // action whose reply we wait for
+  uint32_t _cli_sent_ms = 0, _cli_timeout_ms = 0;
+  char _act_reply[96] = {0};
+  uint16_t _act_col = 0;
 };
 
 // ---------------------------------------------------------------- Trace

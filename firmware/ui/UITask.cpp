@@ -1611,6 +1611,11 @@ void UITask::onDiscoverResp(uint8_t node_type, const uint8_t* pub_key, int8_t sn
   if (r && r->onScanReply(pub_key, snr_in4, snr_out4, tag) && _cur == SCR_REPEATERS) _dirty = true;
 }
 
+void UITask::onAdminResponse(const ContactInfo& from, uint32_t tag, const uint8_t* data, uint8_t len) {
+  RepeatersScreen* r = (RepeatersScreen*)_screens[SCR_REPEATERS];
+  if (r && r->onAdminReply(from.id.pub_key, tag, data, len) && _cur == SCR_REPEATERS) _dirty = true;
+}
+
 void UITask::repLogFrom(const ContactInfo& from, const char* text) {
   char fbuf[32], tbuf[72];
   StrHelper::strncpy(fbuf, from.name[0] ? from.name : "?", sizeof(fbuf));
