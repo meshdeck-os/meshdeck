@@ -174,17 +174,53 @@ bool LastHeardScreen::touch(const TouchEvent& e) {
 }
 
 // ============================================================ Noise floor
+//
+// Three views, switched with left/right, keys 1/2/3 or a tap:
+//   80s  live noise floor trace (4 samples/sec), as before
+//   10m  per-minute channel activity for the last 10 minutes
+//   1h   the same for the last hour
+// Channel activity comes from UITask's per-minute buckets: estimated airtime
+// of every packet we received, our own measured transmit time, packet count
+// and the average noise floor.
+
+#define NZ_TAB_Y   (STATUS_H + 3)
+#define NZ_TAB_H   13
+#define NZ_TAB_X   8
+#define NZ_TAB_W   38
+#define NZ_TAB_GAP 6
+
+static const char* const NZ_TABS[3] = { "80s", "10m", "1h" };
 
 void NoiseScreen::draw() {
   GFXcanvas16& c = ui.cv();
   c.fillScreen(C_BG);
   ui.drawStatusBar("Noise floor");
+  c.setTextSize(1);
 
-  const int GX = 34, GY = STATUS_H + 10, GW = SCREEN_W - GX - 8, GH = 150;
+  // window tabs
+  for (int i = 0; i < 3; i++) {
+    int x = NZ_TAB_X + i * (NZ_TAB_W + NZ_TAB_GAP);
+    bool sel = i == _view;
+    if (sel) {
+      c.fillRoundRect(x, NZ_TAB_Y, NZ_TAB_W, NZ_TAB_H, 5, C_ACCENT_DK);
+      c.drawRoundRect(x, NZ_TAB_Y, NZ_TAB_W, NZ_TAB_H, 5, C_ACCENT);
+    }
+    c.setTextColor(sel ? C_FG : C_FG_DIM);
+    int tw = strlen(NZ_TABS[i]) * 6;
+    c.setCursor(x + (NZ_TAB_W - tw) / 2, NZ_TAB_Y + 3);
+    c.print(NZ_TABS[i]);
+  }
+
+  if (_view == 0) drawLive();
+  else drawStats(_view == 1 ? 10 : 60);
+}
+
+void NoiseScreen::drawLive() {
+  GFXcanvas16& c = ui.cv();
+  const int GX = 34, GY = STATUS_H + 22, GW = SCREEN_W - GX - 8, GH = 136;
   const int DB_TOP = -60, DB_BOT = -130;   // y-axis range
 
   c.drawRect(GX, GY, GW, GH, C_FG_FAINT);
-  c.setTextSize(1);
   for (int db = DB_TOP; db >= DB_BOT; db -= 10) {
     int y = GY + (DB_TOP - db) * GH / (DB_TOP - DB_BOT);
     c.drawFastHLine(GX, y, GW, C_MAP_GRID);
@@ -240,7 +276,227 @@ void NoiseScreen::draw() {
 
   c.setTextColor(C_FG_FAINT);
   c.setCursor(8, GY + GH + 38);
-  c.print("80 second window, 4 samples/sec");
+  c.print("80 s, 4 samples/s.  Left/right: 10m, 1h");
+}
+
+// one stat cell: dim label on top, value below
+static void nzCell(GFXcanvas16& c, int i, const char* label, const char* value, uint16_t col) {
+  const int CY = STATUS_H + 20, CW = 75, CH = 27;
+  int x = 4 + i * 79;
+  c.fillRoundRect(x, CY, CW, CH, 4, C_BG_ALT);
+  c.setTextColor(C_FG_DIM);
+  c.setCursor(x + (CW - (int)strlen(label) * 6) / 2, CY + 4);
+  c.print(label);
+  c.setTextColor(col);
+  c.setCursor(x + (CW - (int)strlen(value) * 6) / 2, CY + 16);
+  c.print(value);
+}
+
+void NoiseScreen::drawStats(int minutes) {
+  GFXcanvas16& c = ui.cv();
+  int cur, count;
+  uint32_t cur_ms;
+  const ChanMinute* ring = ui.chanRing(cur, count, cur_ms);
+  if (cur_ms > 60000UL) cur_ms = 60000UL;
+  int k = count < minutes ? count : minutes;   // buckets with data (incl. running minute)
+
+  // ---- totals over the window
+  uint64_t rx = 0, tx = 0, pk = 0;
+  int64_t nsum = 0;
+  uint32_t ncnt = 0;
+  for (int j = 0; j < k; j++) {
+    const ChanMinute& b = ring[(cur - j + CHAN_MINUTES) % CHAN_MINUTES];
+    rx += b.rx_ms; tx += b.tx_ms; pk += b.pkts;
+    nsum += b.nsum; ncnt += b.ncnt;
+  }
+  uint32_t elapsed = k ? (uint32_t)(k - 1) * 60000UL + cur_ms : 0;
+  bool enough = elapsed >= 15000UL;
+
+  char v[16];
+  if (ncnt) snprintf(v, sizeof(v), "%d dBm", (int)(nsum / (int64_t)ncnt));
+  else snprintf(v, sizeof(v), "--");
+  nzCell(c, 0, "FLOOR", v, C_FG);
+
+  uint16_t busy_col = C_FG;
+  if (enough) {
+    uint32_t pm = (uint32_t)((rx + tx) * 1000ULL / elapsed);
+    if (pm > 1000) pm = 1000;
+    snprintf(v, sizeof(v), "%u.%u%%", (unsigned)(pm / 10), (unsigned)(pm % 10));
+    busy_col = pm < 100 ? C_GREEN : pm < 250 ? C_YELLOW : pm < 500 ? C_ORANGE : C_RED;
+  } else {
+    snprintf(v, sizeof(v), "--");
+  }
+  nzCell(c, 1, "BUSY", v, busy_col);
+
+  if (enough) {
+    uint32_t t = (uint32_t)(pk * 600000ULL / elapsed);   // tenths of packets/min
+    snprintf(v, sizeof(v), "%u.%u", (unsigned)(t / 10), (unsigned)(t % 10));
+  } else {
+    snprintf(v, sizeof(v), "--");
+  }
+  nzCell(c, 2, "PKT/MIN", v, C_FG);
+
+  if (enough) {
+    uint32_t pm = (uint32_t)(tx * 1000ULL / elapsed);
+    if (pm > 1000) pm = 1000;
+    snprintf(v, sizeof(v), "%u.%u%%", (unsigned)(pm / 10), (unsigned)(pm % 10));
+  } else {
+    snprintf(v, sizeof(v), "--");
+  }
+  nzCell(c, 3, "OUR TX", v, C_ORANGE);
+
+  // how much of the window we have so far
+  char s[48];
+  if (k < minutes) {
+    unsigned have = (unsigned)(elapsed / 60000UL);
+    snprintf(s, sizeof(s), "%u of %d min so far", have, minutes);
+  } else {
+    snprintf(s, sizeof(s), "last %d min", minutes);
+  }
+  c.setTextColor(C_FG_FAINT);
+  c.setCursor(SCREEN_W - 8 - (int)strlen(s) * 6, NZ_TAB_Y + 3);
+  c.print(s);
+
+  // ---- per-minute busy bars (heard airtime + our tx stacked)
+  const int GX = 34, GY = STATUS_H + 54, GW = SCREEN_W - GX - 8, GH = 104;
+  int max_pm = 0;
+  uint16_t bar_rx[CHAN_MINUTES], bar_tx[CHAN_MINUTES];   // per mille, slot order
+  for (int slot = 0; slot < minutes; slot++) {
+    bar_rx[slot] = bar_tx[slot] = 0;
+    int j = minutes - 1 - slot;            // minutes ago
+    if (j >= k) continue;
+    const ChanMinute& b = ring[(cur - j + CHAN_MINUTES) % CHAN_MINUTES];
+    uint32_t den = j == 0 ? (cur_ms < 15000UL ? 15000UL : cur_ms) : 60000UL;
+    uint32_t r = (uint32_t)((uint64_t)b.rx_ms * 1000ULL / den);
+    uint32_t t = (uint32_t)((uint64_t)b.tx_ms * 1000ULL / den);
+    if (r > 1000) r = 1000;
+    if (t > 1000 - r) t = 1000 - r;
+    bar_rx[slot] = r; bar_tx[slot] = t;
+    if ((int)(r + t) > max_pm) max_pm = r + t;
+  }
+  static const int SCALES[] = { 5, 10, 25, 50, 100 };   // percent
+  int scale = 100;
+  for (int i = 0; i < 5; i++) if (SCALES[i] * 10 >= max_pm) { scale = SCALES[i]; break; }
+
+  c.drawRect(GX, GY, GW, GH, C_FG_FAINT);
+  c.drawFastHLine(GX + 1, GY + GH / 2, GW - 2, C_MAP_GRID);
+  c.setTextColor(C_FG_FAINT);
+  snprintf(s, sizeof(s), "%d%%", scale);
+  c.setCursor(4, GY);
+  c.print(s);
+  if (scale % 2 == 0) snprintf(s, sizeof(s), "%d%%", scale / 2);
+  else snprintf(s, sizeof(s), "%d.5", scale / 2);
+  c.setCursor(4, GY + GH / 2 - 3);
+  c.print(s);
+  c.setCursor(4, GY + GH - 8);
+  c.print("0");
+
+  int inner_h = GH - 2;
+  for (int slot = 0; slot < minutes; slot++) {
+    int x0 = GX + 1 + slot * (GW - 2) / minutes;
+    int x1 = GX + 1 + (slot + 1) * (GW - 2) / minutes;
+    int w = x1 - x0 - 1;
+    if (w < 1) w = 1;
+    int hr = (int)((uint32_t)bar_rx[slot] * inner_h / (scale * 10));
+    int ht = (int)((uint32_t)(bar_rx[slot] + bar_tx[slot]) * inner_h / (scale * 10)) - hr;
+    if (hr > inner_h) hr = inner_h;
+    if (hr + ht > inner_h) ht = inner_h - hr;
+    if (hr == 0 && bar_rx[slot]) hr = 1;   // show that something was heard
+    if (hr > 0) c.fillRect(x0, GY + 1 + inner_h - hr, w, hr, C_CYAN);
+    if (ht > 0) c.fillRect(x0, GY + 1 + inner_h - hr - ht, w, ht, C_ORANGE);
+  }
+
+  // ---- per-minute average noise floor strip
+  const int FY = GY + GH + 6, FH = 22;
+  int fmin = 0, fmax = -200;
+  int favg[CHAN_MINUTES];
+  for (int slot = 0; slot < minutes; slot++) {
+    favg[slot] = 1;                       // 1 = no data
+    int j = minutes - 1 - slot;
+    if (j >= k) continue;
+    const ChanMinute& b = ring[(cur - j + CHAN_MINUTES) % CHAN_MINUTES];
+    if (!b.ncnt) continue;
+    int a = (int)(b.nsum / (int32_t)b.ncnt);
+    favg[slot] = a;
+    if (a < fmin) fmin = a;
+    if (a > fmax) fmax = a;
+  }
+  c.drawRect(GX, FY, GW, FH, C_FG_FAINT);
+  if (fmax >= fmin) {
+    if (fmax - fmin < 6) { int mid = (fmax + fmin) / 2; fmax = mid + 3; fmin = mid - 3; }
+    c.setTextColor(C_FG_FAINT);
+    snprintf(s, sizeof(s), "%d", fmax);
+    c.setCursor(4, FY);
+    c.print(s);
+    snprintf(s, sizeof(s), "%d", fmin);
+    c.setCursor(4, FY + FH - 8);
+    c.print(s);
+    int ih = FH - 4;
+    for (int slot = 0; slot < minutes; slot++) {
+      if (favg[slot] > 0) continue;
+      int x0 = GX + 1 + slot * (GW - 2) / minutes;
+      int x1 = GX + 1 + (slot + 1) * (GW - 2) / minutes;
+      int w = x1 - x0 - 1;
+      if (w < 1) w = 1;
+      int y = FY + 2 + (fmax - favg[slot]) * ih / (fmax - fmin);
+      c.fillRect(x0, y - 1, w, 2, C_PURPLE);
+    }
+  }
+
+  // ---- x axis, legend, hint
+  int ay = FY + FH + 3;
+  c.setTextColor(C_FG_FAINT);
+  snprintf(s, sizeof(s), "-%dm", minutes);
+  c.setCursor(GX, ay);
+  c.print(s);
+  snprintf(s, sizeof(s), "-%dm", minutes / 2);
+  c.setCursor(GX + GW / 2 - (int)strlen(s) * 3, ay);
+  c.print(s);
+  c.setCursor(GX + GW - 18, ay);
+  c.print("now");
+
+  int ly = ay + 12;
+  c.fillRect(8, ly, 6, 6, C_CYAN);
+  c.setTextColor(C_FG_DIM);
+  c.setCursor(17, ly - 1);
+  c.print("heard (est.)");
+  c.fillRect(98, ly, 6, 6, C_ORANGE);
+  c.setCursor(107, ly - 1);
+  c.print("our tx");
+  c.fillRect(152, ly + 2, 6, 2, C_PURPLE);
+  c.setCursor(161, ly - 1);
+  c.print("floor/min");
+  c.setTextColor(C_FG_FAINT);
+  c.setCursor(230, ly - 1);
+  c.print("1/2/3, </>");
+}
+
+bool NoiseScreen::key(uint8_t k) {
+  if (k >= '1' && k <= '3') {
+    _view = k - '1';
+    return true;
+  }
+  return false;   // backspace etc. -> global back
+}
+
+bool NoiseScreen::nav(NavEvent e) {
+  // clamp instead of wrapping so an over-eager trackball cannot skip around
+  if (e == NAV_LEFT)  { if (_view > 0) _view--; return true; }
+  if (e == NAV_RIGHT) { if (_view < 2) _view++; return true; }
+  return false;
+}
+
+bool NoiseScreen::touch(const TouchEvent& e) {
+  if (e.kind != TouchEvent::TAP) return false;
+  if (e.y >= NZ_TAB_Y - 2 && e.y < NZ_TAB_Y + NZ_TAB_H + 2) {
+    for (int i = 0; i < 3; i++) {
+      int x = NZ_TAB_X + i * (NZ_TAB_W + NZ_TAB_GAP);
+      if (e.x >= x && e.x < x + NZ_TAB_W) { _view = i; return true; }
+    }
+  }
+  if (e.y < STATUS_H) return false;
+  _view = (_view + 1) % 3;   // tap elsewhere: next window
+  return true;
 }
 
 // ============================================================ Trace route

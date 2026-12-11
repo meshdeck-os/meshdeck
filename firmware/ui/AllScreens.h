@@ -398,6 +398,13 @@ class NoiseScreen : public Screen {
 public:
   NoiseScreen(UITask& u) : Screen(u) {}
   void draw() override;
+  bool key(uint8_t c) override;
+  bool nav(NavEvent e) override;
+  bool touch(const TouchEvent& e) override;
+private:
+  void drawLive();
+  void drawStats(int minutes);
+  int _view = 0;   // 0 = live 80 s, 1 = 10 min, 2 = 1 h
 };
 
 // ---------------------------------------------------------------- Terminal
