@@ -15,9 +15,11 @@
 #include <esp_heap_caps.h>
 #include <esp_system.h>
 #include <stdarg.h>
+#include <errno.h>
 #include <math.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <mbedtls/platform.h>
 #include <WebServer.h>
 #include <time.h>
 #include <HTTPClient.h>
@@ -3034,16 +3036,127 @@ int UITask::wifiState() const {
   return WiFi.status() == WL_CONNECTED ? 2 : 1;
 }
 
+// TLS needs roughly 40 KB for its buffers and handshake. The prebuilt mbedTLS
+// takes all of it from internal RAM (CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC), which
+// BLE + WiFi leave short: a T-Deck with the remote screen on had 44 KB of
+// internal heap free in total, and map downloads failed with "SSL - Memory
+// allocation failed" (shown before as "HTTP error"), while 8 MB of PSRAM sat
+// unused. While a map request runs, point mbedTLS at PSRAM (internal RAM as a
+// fallback), the same as ESP-IDF's CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC, then put
+// the default back. Declare it before the WiFiClientSecure so it outlives it.
+// heap_caps_free() frees from either heap, so blocks allocated on one side of
+// the switch can be freed on the other.
+static void* tlsCallocPsram(size_t n, size_t size) {
+  void* p = heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  return p ? p : heap_caps_calloc(n, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+static void* tlsCallocInternal(size_t n, size_t size) {   // = the prebuilt default
+  return heap_caps_calloc(n, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+static void tlsFree(void* p) { heap_caps_free(p); }
+struct TlsInPsram {
+  TlsInPsram()  { mbedtls_platform_set_calloc_free(tlsCallocPsram, tlsFree); }
+  ~TlsInPsram() { mbedtls_platform_set_calloc_free(tlsCallocInternal, tlsFree); }
+};
+
+// Can the map server's name be looked up? A failed lookup also shows up as
+// "can't connect" (-1), so check it first and say so.
+const char* UITask::mapHostCheck(const char* what) {
+  IPAddress ip;
+  if (WiFi.hostByName("meshdeck-os.github.io", ip) == 1) return nullptr;
+  termLog(C_TERM_ERR, "%s: DNS lookup of meshdeck-os.github.io failed (DNS %s)", what,
+          WiFi.dnsIP().toString().c_str());
+  return "Can't look up the map server (DNS)";
+}
+
+// Say why a map request failed instead of a bare "HTTP error": the server's
+// HTTP status, the TLS error, or HTTPClient's own error, with details (WiFi
+// signal, free memory) in the Terminal.
+// GET with a 15 s connect timeout (HTTPClient's default is 5 s, which the
+// T-Deck can miss: its WiFi shares the radio with Bluetooth) and one retry
+// if the connection itself failed. ms = how long the last attempt took.
+int UITask::mapGet(HTTPClient& http, WiFiClientSecure& client, const char* url, uint32_t& ms) {
+  int code = -1;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    if (attempt) { http.end(); termLog(C_TERM_SYS, "map: connection failed, trying again"); delay(500); }
+    if (!http.begin(client, url)) return HTTPC_ERROR_CONNECTION_REFUSED;
+    http.setConnectTimeout(15000);
+    http.setTimeout(15000);
+    uint32_t t0 = millis();
+    code = http.GET();
+    ms = millis() - t0;
+    if (code > 0) break;                       // got an answer (even an HTTP error): don't retry
+  }
+  return code;
+}
+
+// Say why a map request failed instead of a bare "HTTP error": the server's
+// HTTP status, the TLS error, or HTTPClient's own error, with details (WiFi
+// signal, free memory) in the Terminal.
+const char* UITask::mapHttpFail(const char* what, int code, WiFiClientSecure* tls, uint32_t ms) {
+  static char msg[48];
+  const char* why;
+  // mbedTLS "generic error" (-1) means the TCP connection to the server never
+  // opened, before any TLS: say whether it timed out or was refused, with the
+  // WiFi signal, which is what to check next.
+  if (tls && code < 0) {
+    char g[64] = "";
+    int e = tls->lastError(g, sizeof(g));
+    if (e == -1) {
+      int rssi = WiFi.RSSI();
+      if (ms >= 14000) snprintf(msg, sizeof(msg), "No answer from server (WiFi %d dBm)", rssi);
+      else snprintf(msg, sizeof(msg), "Server connection failed (WiFi %d dBm)", rssi);
+      termLog(C_TERM_ERR, "%s: TCP connect failed after %lu ms, errno %d, WiFi %d dBm, heap %u, largest %u",
+              what, (unsigned long)ms, errno, rssi,
+              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+      return msg;
+    }
+  }
+  // A failed connect (-1) is usually the TLS handshake; mbedTLS says why
+  // (e.g. "SSL - Memory allocation failed"). Show that instead of a guess.
+  char terr[96] = "";
+  if (tls && code < 0 && tls->lastError(terr, sizeof(terr)) != 0 && terr[0]) {
+    const char* t = strncmp(terr, "SSL - ", 6) == 0 ? terr + 6 : terr;
+    snprintf(msg, sizeof(msg), "TLS: %s", t);
+    termLog(C_TERM_ERR, "%s: TLS error (%d): %s, heap %u, largest %u", what, code, terr,
+            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    return msg;
+  }
+  switch (code) {
+    case HTTPC_ERROR_CONNECTION_REFUSED:  why = "Can't connect to server"; break;
+    case HTTPC_ERROR_SEND_HEADER_FAILED:
+    case HTTPC_ERROR_SEND_PAYLOAD_FAILED: why = "Connection dropped"; break;
+    case HTTPC_ERROR_NOT_CONNECTED:
+    case HTTPC_ERROR_CONNECTION_LOST:     why = "Connection lost"; break;
+    case HTTPC_ERROR_NO_STREAM:
+    case HTTPC_ERROR_NO_HTTP_SERVER:      why = "No reply from server"; break;
+    case HTTPC_ERROR_TOO_LESS_RAM:        why = "Not enough memory"; break;
+    case HTTPC_ERROR_READ_TIMEOUT:        why = "Server timed out"; break;
+    case 404:                             why = "Not found on server"; break;
+    default:                              why = code > 0 ? "Server error" : "Network error"; break;
+  }
+  if (code > 0) snprintf(msg, sizeof(msg), "%s (HTTP %d)", why, code);
+  else snprintf(msg, sizeof(msg), "%s (%d)", why, code);
+  termLog(C_TERM_ERR, "%s: %s, heap %u, largest %u", what, msg,
+          (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+          (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+  return msg;
+}
+
 // Fetch a .mdm map pack over WiFi (from the flasher site) onto the SD card.
 const char* UITask::downloadMapPack(const char* name) {
   if (wifiState() != 2) return "Connect WiFi first";
   char url[128];
   snprintf(url, sizeof(url), "https://meshdeck-os.github.io/meshdeck/maps/%s.mdm", name);
+  if (const char* e = mapHostCheck("map download")) return e;
+  TlsInPsram tls_mem;
   WiFiClientSecure client; client.setInsecure();
   HTTPClient http;
-  if (!http.begin(client, url)) return "URL error";
-  int code = http.GET();
-  if (code != 200) { http.end(); return "HTTP error"; }
+  uint32_t ms = 0;
+  int code = mapGet(http, client, url, ms);
+  if (code != 200) { http.end(); return mapHttpFail("map download", code, &client, ms); }
   if (!hw.sdBegin()) { http.end(); return "No SD card"; }
   SD.mkdir("/meshdeck-maps");
   char path[48]; snprintf(path, sizeof(path), "/meshdeck-maps/%s.mdm", name);
@@ -3052,17 +3165,31 @@ const char* UITask::downloadMapPack(const char* name) {
   if (!f) { http.end(); hw.sdEnd(); return "SD write failed"; }
   WiFiClient* stream = http.getStreamPtr();
   uint8_t buf[512];
-  int total = 0, len = http.getSize();
-  uint32_t t0 = millis();
-  while (http.connected() && (len > 0 || len == -1) && millis() - t0 < 30000) {
+  int total = 0, size = http.getSize(), len = size;
+  bool wfail = false;
+  uint32_t last_rx = millis();
+  // stop if no data arrives for 15 s (not after a fixed total time, which
+  // would cut a big map short on a slow link)
+  while (http.connected() && (len > 0 || len == -1) && millis() - last_rx < 15000) {
     size_t avail = stream->available();
     if (avail) {
       int r = stream->readBytes(buf, avail > sizeof(buf) ? sizeof(buf) : avail);
-      f.write(buf, r); total += r;
+      if (r > 0 && f.write(buf, r) != (size_t)r) { wfail = true; break; }
+      total += r; last_rx = millis();
       if (len > 0) { len -= r; if (len == 0) break; }
     } else delay(2);
   }
-  f.close(); http.end(); hw.sdEnd();
+  f.close(); http.end();
+  // never leave a cut-off map on the card: it would load as a broken map
+  if (wfail || len > 0 || total <= 0) SD.remove(path);
+  hw.sdEnd();
+  if (wfail) return "SD card full or write failed";
+  if (len > 0) {
+    static char msg[48];
+    snprintf(msg, sizeof(msg), "Download cut off (%d of %d KB)", total / 1024, size / 1024);
+    termLog(C_TERM_ERR, "map download: %s", msg);
+    return msg;
+  }
   if (total <= 0) return "Empty download";
   reloadSDMaps();
   return nullptr;
@@ -3072,12 +3199,14 @@ const char* UITask::downloadMapPack(const char* name) {
 const char* UITask::downloadMapIndex(char* buf, size_t sz, int& outlen) {
   outlen = 0;
   if (wifiState() != 2) return "Connect WiFi first";
+  if (const char* e = mapHostCheck("map list")) return e;
+  TlsInPsram tls_mem;
   WiFiClientSecure client; client.setInsecure();
   HTTPClient http;
   const char* url = "https://meshdeck-os.github.io/meshdeck/maps/index.txt";
-  if (!http.begin(client, url)) return "URL error";
-  int code = http.GET();
-  if (code != 200) { http.end(); return "HTTP error"; }
+  uint32_t ms = 0;
+  int code = mapGet(http, client, url, ms);
+  if (code != 200) { http.end(); return mapHttpFail("map list", code, &client, ms); }
   String body = http.getString();
   http.end();
   int n = body.length();
