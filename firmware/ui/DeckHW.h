@@ -67,6 +67,7 @@ public:
   bool readTouch(TouchEvent& ev);
   void setTouchMap(uint8_t m) { _touch_map = m; }   // 0..3, see readTouch()
   bool hasTouch() const { return _touch_addr != 0; }
+  int16_t touchStartY() const { return _t_start_y; }   // where the current/last touch began
   bool hasKeyboard() const { return _kb_present; }
   // Number of runtime I2C bus recoveries done by readKey() since boot
   // (UITask logs each new one to the Terminal).
