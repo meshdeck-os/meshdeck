@@ -249,7 +249,7 @@ static int decodeLpp(UITask& ui, const uint8_t* b, int len, TmRow* rows) {
         uint32_t t = (uint32_t)lppInt(d, 4, false);
         n = addRow(rows, n, "Time", ch, C_FG);
         if (t >= 1000000000UL) {
-          DateTime dt(t + (int32_t)ui.set.tz_offset * 3600);
+          DateTime dt(ui.toLocal(t));             // named zone + daylight saving (#49)
           snprintf(rows[n - 1].value, sizeof(rows[n - 1].value), "%04d-%02d-%02d %02d:%02d",
                    dt.year(), dt.month(), dt.day(), dt.hour(), dt.minute());
         } else {

@@ -111,7 +111,7 @@ static const char* telemModeName(uint8_t m) {
 static bool isSubMenuItem(int i) {
   switch (i) {
     case SI_PRESET: case SI_TZ: case SI_BATTERY: case SI_GPSINFO: case SI_LOCKPIN:
-    case SI_DLMAP:
+    case SI_DLMAP: case SI_BACKUP: case SI_RESTORE:
       return true;
     default:
       return false;
@@ -128,7 +128,7 @@ static bool isStepItem(int i) {
   switch (i) {
     case SI_SF: case SI_BW: case SI_CR: case SI_PATHMODE: case SI_POWER:
     case SI_BRIGHT: case SI_KBLIGHT: case SI_TIMEOUT: case SI_TZ: case SI_VOL: case SI_TOUCHMAP:
-    case SI_TBSPEED: case SI_ADVINT: case SI_ADVMOVE: case SI_ROOMTRIES: case SI_DMRETRY:
+    case SI_TBSPEED: case SI_ADVINT: case SI_ADVMOVE: case SI_ROOMTRIES: case SI_DMRETRY: case SI_SOSSTOP:
       return true;
     default:
       return false;
