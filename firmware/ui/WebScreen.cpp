@@ -1,4 +1,4 @@
-#include "UITask.h"
+#include "AllScreens.h"
 #include "Theme.h"
 #include <WiFi.h>
 #include <WebServer.h>
@@ -13,6 +13,7 @@
  *   GET /tap?x=&y=       -> inject a screen tap
  *   GET /key?c=          -> inject a key (ASCII code)
  *   GET /nav?e=          -> inject a nav event (1=up 2=down 3=left 4=right 5=select 6=back)
+ *   /files, /files/api/... -> SD card files (FilesScreen.cpp; only while the Files app is open)
  */
 
 static const char PAGE[] PROGMEM = R"HTML(<!doctype html><html><head>
@@ -119,6 +120,8 @@ void UITask::startRemoteScreen() {
     if (e >= 1 && e <= 6) _inj_nav = e;
     _web->send(200, "text/plain", "ok");
   });
+
+  filesWebRoutes(*this, *_web);
 
   _web->begin();
   _remote_on = true;

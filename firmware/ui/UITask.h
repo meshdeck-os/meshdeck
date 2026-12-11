@@ -20,7 +20,7 @@ class WebServer;   // ESP32 web server (remote screen), included only in WebScre
 enum ScreenId : uint8_t {
   SCR_HOME = 0, SCR_CHAT, SCR_CONTACTS, SCR_MAP, SCR_NEWMAPS, SCR_LASTHEARD, SCR_REPEATERS,
   SCR_TRACE, SCR_NOISE, SCR_TERMINAL, SCR_SETTINGS, SCR_QR,
-  SCR_ONBOARD, SCR_DIAG, SCR_SOS, SCR_MAPDL, SCR_WIFI, SCR_CHANNELS, SCR_VOICE, SCR_GPS, SCR_APPS, SCR_PINS, SCR_COUNT
+  SCR_ONBOARD, SCR_DIAG, SCR_SOS, SCR_MAPDL, SCR_WIFI, SCR_CHANNELS, SCR_VOICE, SCR_GPS, SCR_APPS, SCR_PINS, SCR_FILES, SCR_COUNT
 };
 
 class Screen {
@@ -168,6 +168,7 @@ public:
   DeckSettings set;
 
   void go(ScreenId id);
+  ScreenId current() const { return _cur; }   // the screen on display
   void back();
   void goHome();
   void toast(const char* msg, uint16_t color = C_ACCENT);
