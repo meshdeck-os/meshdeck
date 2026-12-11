@@ -1,12 +1,13 @@
 #include "AllScreens.h"
 #include "../MyMesh.h"
 #include "TimeZones.h"
+#include "BatteryLog.h"
 #include <helpers/TxtDataHelpers.h>
 #include <string.h>
 
 enum SetItem : int {
   SI_NAME = 0, SI_FREQ, SI_SF, SI_BW, SI_CR, SI_PATHMODE, SI_POWER, SI_PRESET,
-  SI_BRIGHT, SI_KBLIGHT, SI_TIMEOUT, SI_TZ, SI_ALWAYS, SI_SOUND, SI_VOL, SI_FLIP, SI_TOUCHMAP, SI_TBSPEED, SI_ADVINT, SI_ADVMOVE, SI_SOSEN, SI_PWRSAVE, SI_BIGTEXT,
+  SI_BRIGHT, SI_KBLIGHT, SI_TIMEOUT, SI_TZ, SI_ALWAYS, SI_SOUND, SI_VOL, SI_FLIP, SI_TOUCHMAP, SI_TBSPEED, SI_ADVINT, SI_ADVMOVE, SI_SOSEN, SI_PWRSAVE, SI_BATTERY, SI_BIGTEXT,
   SI_GPS, SI_GPSINFO, SI_WIFISSID, SI_WIFIPASS, SI_WIFI, SI_LOCPOL, SI_MANLAT, SI_MANLON, SI_AUTOADD,
   SI_ROOMTRIES,
   SI_ADVERT, SI_ADVERTF, SI_CLEARMSG, SI_CLEARCONTACTS, SI_DLMAP, SI_SDPREP, SI_SDMAPS, SI_SDUPDATE, SI_ABOUT,
@@ -15,7 +16,7 @@ enum SetItem : int {
 
 static const char* LABELS[SI_COUNT] = {
   "Node name", "Frequency (MHz)", "Spreading factor", "Bandwidth (kHz)", "Coding rate", "Path mode", "TX power (dBm)", "Radio preset setup",
-  "Brightness", "Keyboard light", "Screen timeout (s)", "Time zone", "Always-on clock", "Sounds", "Volume", "Flip display", "Touch mapping", "Trackball speed", "Auto-advert (min)", "Advert on move (m)", "SOS beacon", "Power saver", "Large chat text",
+  "Brightness", "Keyboard light", "Screen timeout (s)", "Time zone", "Always-on clock", "Sounds", "Volume", "Flip display", "Touch mapping", "Trackball speed", "Auto-advert (min)", "Advert on move (m)", "SOS beacon", "Power saver", "Battery", "Large chat text",
   "GPS module", "GPS info", "WiFi network (SSID)", "WiFi password", "WiFi connect", "Share location in advert", "Manual latitude", "Manual longitude", "Auto-add contacts",
   "Room auto-login tries",
   "Send advert (0-hop)", "Send advert (flood)", "Clear message history", "Delete all contacts", "Download maps (WiFi)", "Prepare SD (maps folder)", "Reload SD map packs", "Update firmware", "About"
@@ -178,6 +179,14 @@ void SettingsScreen::draw() {
       case SI_SOSEN:   strcpy(v, ui.set.sos_disabled ? "off" : "on"); break;
       case SI_ADVMOVE: if (ui.set.adv_move_10m) snprintf(v, sizeof(v), "%dm", ui.set.adv_move_10m * 10); else strcpy(v, "off"); break;
       case SI_PWRSAVE: strcpy(v, (ui.set.ui_flags & UIF_PWRSAVE) ? "on" : "off"); break;
+      case SI_BATTERY: {
+        int h10 = BattLog::hoursLeftX10(), bp = ui.batteryPercent();
+        if (ui.batteryCharging()) strcpy(v, "USB  >");
+        else if (h10 >= 0 && h10 < 999) snprintf(v, sizeof(v), "%d%%  ~%dh left  >", bp, (h10 + 5) / 10);
+        else if (bp >= 0) snprintf(v, sizeof(v), "%d%%  >", bp);
+        else strcpy(v, ">");
+        break;
+      }
       case SI_BIGTEXT: strcpy(v, (ui.set.ui_flags & UIF_BIGTEXT) ? "on" : "off"); break;
       case SI_CLEARMSG: strcpy(v, ">"); break;
       case SI_CLEARCONTACTS: strcpy(v, ">"); break;
@@ -454,6 +463,9 @@ void SettingsScreen::select() {
       break;
     case SI_TZ:
       ui.go(SCR_TZ);
+      break;
+    case SI_BATTERY:
+      ui.go(SCR_BATTERY);
       break;
     case SI_DLMAP:
       ui.go(SCR_MAPDL);      // opens the region picker (fetches list over WiFi)
