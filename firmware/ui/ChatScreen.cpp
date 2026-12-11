@@ -294,6 +294,9 @@ static bool messageHasShare(const char* text) {
 }
 
 void ChatScreen::enter() {
+  // Re-entered without leave() (openThread while already in Chat): settle the
+  // thread we were looking at before switching.
+  if (_viewing) settleRead();
   _add_dlg = SHARE_NONE;
   closeOverlays();
   // make sure the Public channel thread exists
@@ -317,8 +320,18 @@ void ChatScreen::enter() {
   // Scrub UTF-8 nicks + re-resolve hex ids across all threads (not only active tab)
   for (int i = 0; i < ui.store.numThreads(); i++)
     ui.reresolveThreadSenders(ui.store.thread(i));
-  DeckThread* t = cur();
-  if (t) ui.store.markRead(t);
+  beginThreadView();   // marks the thread read (as before) and jumps to the first unread
+}
+
+void ChatScreen::leave() {
+  settleRead();
+  _viewing = false;
+  _trk = nullptr;
+  _div_k = 0;          // the "N new" line only lasts while the chat is open
+  _new_n = 0;
+  _unseen = 0;
+  _ack_unseen = 0;
+  _pill_on = false;
 }
 
 void ChatScreen::closeOverlays() {
@@ -365,7 +378,7 @@ void ChatScreen::runAction(int which) {
     case CA_SHARE_CONTACT: _pick_new_msg = false; openContactPicker(); return;
     case CA_QUICK:         _overlay = OV_NONE; _canned = 0; return;
     case CA_SHARE_CHANNEL: shareCurrentChannel(); _overlay = OV_NONE; return;
-    case CA_JUMP:          _scroll = 0; _overlay = OV_NONE; return;
+    case CA_JUMP:          jumpNewest(); _overlay = OV_NONE; return;
     case CA_CLEAR:         clearCompose(); _overlay = OV_NONE; return;
     case CA_INFO: {
       DeckThread* t = cur();
@@ -1082,10 +1095,196 @@ DeckThread* ChatScreen::cur() {
 void ChatScreen::switchTab(int dir) {
   if (_norder == 0) return;
   closeOverlays();
+  settleRead();
   _tab = (_tab + dir + _norder) % _norder;
+  beginThreadView();
+}
+
+// ---- bubble layout (shared by draw() and the unread-jump scroll maths) ----
+struct BubbleLayout {
+  bool out, show_name, has_share;
+  char name[18];      // truncated, ASCII-safe sender
+  char sig[24];       // hops + SNR on the name row
+  int  bub_w, text_max_w, bub_h;
+};
+
+#define BUB_GAP   8     // px between bubbles
+#define DIV_EXTRA 14    // extra px taken by the "N new" divider
+
+static int chatTextSize(UITask& ui) {
+  return (ui.set.ui_flags & UIF_BIGTEXT) ? 2 : 1;   // Large chat text (#15)
+}
+
+static void layoutBubble(GFXcanvas16& c, const DeckMsg* m, int cs, BubbleLayout& L) {
+  L.out = (m->flags & MF_OUT) != 0;
+  L.show_name = !L.out && m->sender[0];
+
+  // Truncate + ASCII-scrub name (GFX font can't draw UTF-8 nick fragments)
+  L.name[0] = 0;
+  if (L.show_name) {
+    ellipsize(L.name, sizeof(L.name), m->sender);
+    if (strlen(L.name) > 14) {
+      L.name[13] = '.';
+      L.name[14] = '.';
+      L.name[15] = 0;
+    }
+  }
+
+  // Name-line meta (hops + SNR) - build before width calc
+  L.sig[0] = 0;
+  if (L.show_name) {
+    // hops is the raw path_len: hop count in the low 6 bits, hash size in
+    // the top 2 (so 2-byte routes used to show "?")
+    if (m->hops == 0xFF || (m->hops & 63) == 0) {
+      strcpy(L.sig, "direct");
+    } else {
+      snprintf(L.sig, sizeof(L.sig), "%uhop", (unsigned)(m->hops & 63));
+    }
+    if (m->snr4 != 0) {
+      char s2[12];
+      snprintf(s2, sizeof(s2), " %ddB", (int)m->snr4 / 4);
+      strncat(L.sig, s2, sizeof(L.sig) - strlen(L.sig) - 1);
+    }
+  }
+
+  // Width first - height must use the *same* wrap width as drawRichText,
+  // or multi-line text overflows into the next bubble.
+  int bub_w = BUB_MAX_W;
+
+  // Message text width (raw char count; word-wrap may still add lines)
+  int longest = 0, cur_len = 0;
+  for (const char* p = m->text; ; p++) {
+    if (*p == '\n' || *p == 0) {
+      if (cur_len > longest) longest = cur_len;
+      cur_len = 0;
+      if (!*p) break;
+    } else {
+      cur_len++;
+    }
+  }
+  int want_w = longest * 6 * cs + 18;
+
+  // Name row needs: pad + name + gap + sig + pad
+  if (L.show_name) {
+    int name_row_w = 7 + (int)strlen(L.name) * 6 + 8 + (int)strlen(L.sig) * 6 + 7;
+    if (want_w < name_row_w) want_w = name_row_w;
+  }
+
+  if (want_w < bub_w) bub_w = want_w;
+  if (bub_w < 40) bub_w = 40;
+  if (bub_w > BUB_MAX_W) bub_w = BUB_MAX_W;
+  L.bub_w = bub_w;
+
+  L.text_max_w = bub_w - 14;
+  const int text_h = measureRichTextHeight(c, L.text_max_w, m->text, cs);
+  L.has_share = messageHasShare(m->text);
+  // top pad 4 + text + bottom pad 4; name row + optional "tap to add" chip
+  int bub_h = text_h + 8 + (L.show_name ? 10 : 0) + (L.has_share ? 12 : 0);
+  // Extra gap so wrapped last lines never kiss the next bubble
+  if (bub_h < 18) bub_h = 18;
+  L.bub_h = bub_h;
+}
+
+// Height of the newest n bubbles, each with the gap above it.
+int ChatScreen::newestHeight(DeckThread* t, int n) {
+  if (!t) return 0;
+  if (n > t->count) n = t->count;
+  GFXcanvas16& c = ui.cv();
+  const int cs = chatTextSize(ui);
+  int h = 0;
+  for (int k = 0; k < n; k++) {
+    DeckMsg* m = ui.store.msgAt(t, t->count - 1 - k);
+    if (!m) continue;
+    BubbleLayout L;
+    layoutBubble(c, m, cs, L);
+    h += L.bub_h + BUB_GAP;
+  }
+  return h;
+}
+
+int ChatScreen::incomingInNewest(DeckThread* t, int n) {
+  if (!t) return 0;
+  if (n > t->count) n = t->count;
+  int in = 0;
+  for (int k = 0; k < n; k++) {
+    DeckMsg* m = ui.store.msgAt(t, t->count - 1 - k);
+    if (m && !(m->flags & MF_OUT)) in++;
+  }
+  return in;
+}
+
+// Called whenever a thread becomes the visible one (enter, tab switch). Takes
+// the unread count *before* marking it read, and if there was any, places a
+// "N new" divider above the first unread message and scrolls so that divider
+// sits near the top of the chat area. No unread = exactly the old behaviour.
+void ChatScreen::beginThreadView() {
+  _div_k = 0;
+  _new_n = 0;
+  _unseen = 0;
+  _ack_unseen = 0;
   _scroll = 0;
+  _pill_on = false;
   DeckThread* t = cur();
-  if (t) ui.store.markRead(t);
+  _trk = t;
+  _viewing = (t != nullptr);
+  if (!t) return;
+  _trk_head = t->head;
+  const int n = t->unread;
+  ui.store.markRead(t);
+  if (n <= 0 || t->count == 0) return;
+
+  _new_n = n;
+  _div_k = n < t->count ? n : t->count;   // older unread may have left the ring
+  _unseen = _div_k;
+  _ack_unseen = _div_k;
+  // Bubbles are stacked up from CHAT_BOT - 4 + _scroll; the divider text ends
+  // up 16 px above the first unread bubble. Put that text at CHAT_TOP + 4.
+  const int s = newestHeight(t, _div_k) - BUB_GAP;
+  const int want = s + 24 - (CHAT_BOT - CHAT_TOP);
+  _scroll = want > 0 ? want : 0;
+}
+
+// Messages added to the open thread since the last look (received, or sent
+// from the phone app). Keeps the divider above the same message, counts them
+// as not yet seen, and when scrolled up keeps the view still instead of
+// letting it creep upwards. At the bottom (_scroll == 0) nothing moves, as before.
+void ChatScreen::syncTracking() {
+  DeckThread* t = _trk;
+  if (!_viewing || !t) return;
+  const int delta = ((int)t->head - (int)_trk_head + MD_THREAD_MSGS) % MD_THREAD_MSGS;
+  _trk_head = t->head;
+  if (delta <= 0) return;
+  if (_div_k > 0) {
+    _div_k += delta;
+    if (_div_k > t->count) _div_k = t->count;
+  }
+  _unseen += delta;
+  if (_unseen > t->count) _unseen = t->count;
+  _ack_unseen += delta;
+  if (_ack_unseen > t->count) _ack_unseen = t->count;
+  if (_scroll > 0) _scroll += newestHeight(t, delta);
+}
+
+// Leaving the thread: messages that arrived while it was open count as read
+// only if they were on screen when the user last pressed a key, rolled the
+// trackball or touched the screen (so a chat left open in a pocket keeps its
+// new messages unread). Before this, every message that arrived while the chat
+// was open stayed unread after leaving, so the next visit would have shown a
+// "N new" line above messages already read. This only ever lowers the count.
+void ChatScreen::settleRead() {
+  DeckThread* t = _trk;
+  if (!_viewing || !t) return;
+  const int idx = ui.store.indexOf(t);
+  if (idx < 0 || idx >= ui.store.numThreads()) return;
+  syncTracking();
+  const int keep = incomingInNewest(t, _ack_unseen);
+  if (keep < (int)t->unread) t->unread = (uint16_t)keep;
+}
+
+void ChatScreen::jumpNewest() {
+  _scroll = 0;
+  _unseen = 0;
+  _pill_on = false;
 }
 
 void ChatScreen::draw() {
@@ -1154,6 +1353,13 @@ void ChatScreen::draw() {
 
   DeckThread* t = cur();
   _nhits = 0;
+  _pill_on = false;
+
+  // Unread-jump bookkeeping only applies to the thread it was set up for
+  const bool trk = _viewing && t && t == _trk;
+  if (trk) syncTracking();
+  const int div_at = (trk && _div_k > 0) ? (_div_k < t->count ? _div_k : t->count) : 0;
+  int first_seen_k = -1;   // newest message fully inside the chat area this frame
 
   // ---- messages first (bottom-up), constrained to [CHAT_TOP, CHAT_BOT) ----
   if (!t || t->count == 0) {
@@ -1163,79 +1369,23 @@ void ChatScreen::draw() {
   } else {
     int y = CHAT_BOT - 4 + _scroll;
     bool dbg_once = true;
+    const int cs = chatTextSize(ui);
 
     for (int i = t->count - 1; i >= 0 && y > CHAT_TOP; i--) {
       DeckMsg* m = ui.store.msgAt(t, i);
       if (!m) continue;
+      const int k = t->count - 1 - i;   // 0 = newest
 
-      const bool out = (m->flags & MF_OUT) != 0;
-      const bool show_name = !out && m->sender[0];
-
-      // Truncate + ASCII-scrub name (GFX font can't draw UTF-8 nick fragments)
-      char namebuf[18];
-      namebuf[0] = 0;
-      if (show_name) {
-        ellipsize(namebuf, sizeof(namebuf), m->sender);
-        if (strlen(namebuf) > 14) {
-          namebuf[13] = '.';
-          namebuf[14] = '.';
-          namebuf[15] = 0;
-        }
-      }
-
-      // Name-line meta (hops + SNR) - build before width calc
-      char sig[24];
-      sig[0] = 0;
-      if (show_name) {
-        // hops is the raw path_len: hop count in the low 6 bits, hash size in
-        // the top 2 (so 2-byte routes used to show "?")
-        if (m->hops == 0xFF || (m->hops & 63) == 0) {
-          strcpy(sig, "direct");
-        } else {
-          snprintf(sig, sizeof(sig), "%uhop", (unsigned)(m->hops & 63));
-        }
-        if (m->snr4 != 0) {
-          char s2[12];
-          snprintf(s2, sizeof(s2), " %ddB", (int)m->snr4 / 4);
-          strncat(sig, s2, sizeof(sig) - strlen(sig) - 1);
-        }
-      }
-
-      // Width first - height must use the *same* wrap width as drawRichText,
-      // or multi-line text overflows into the next bubble.
-      int bub_w = BUB_MAX_W;
-
-      // Message text width (raw char count; word-wrap may still add lines)
-      int longest = 0, cur_len = 0;
-      for (const char* p = m->text; ; p++) {
-        if (*p == '\n' || *p == 0) {
-          if (cur_len > longest) longest = cur_len;
-          cur_len = 0;
-          if (!*p) break;
-        } else {
-          cur_len++;
-        }
-      }
-      const int cs = (ui.set.ui_flags & UIF_BIGTEXT) ? 2 : 1;   // Large chat text (#15)
-      int want_w = longest * 6 * cs + 18;
-
-      // Name row needs: pad + name + gap + sig + pad
-      if (show_name) {
-        int name_row_w = 7 + (int)strlen(namebuf) * 6 + 8 + (int)strlen(sig) * 6 + 7;
-        if (want_w < name_row_w) want_w = name_row_w;
-      }
-
-      if (want_w < bub_w) bub_w = want_w;
-      if (bub_w < 40) bub_w = 40;
-      if (bub_w > BUB_MAX_W) bub_w = BUB_MAX_W;
-
-      const int text_max_w = bub_w - 14;
-      const int text_h = measureRichTextHeight(c, text_max_w, m->text, cs);
-      const bool has_share = messageHasShare(m->text);
-      // top pad 4 + text + bottom pad 4; name row + optional "tap to add" chip
-      int bub_h = text_h + 8 + (show_name ? 10 : 0) + (has_share ? 12 : 0);
-      // Extra gap so wrapped last lines never kiss the next bubble
-      if (bub_h < 18) bub_h = 18;
+      BubbleLayout L;
+      layoutBubble(c, m, cs, L);
+      const bool out = L.out;
+      const bool show_name = L.show_name;
+      const char* namebuf = L.name;
+      const char* sig = L.sig;
+      const int bub_w = L.bub_w;
+      const int text_max_w = L.text_max_w;
+      const bool has_share = L.has_share;
+      const int bub_h = L.bub_h;
 
       const int by = y - bub_h;
 
@@ -1245,8 +1395,11 @@ void ChatScreen::draw() {
       // Straddles the top edge - skip so we never paint on the tabs
       if (by < CHAT_TOP) {
         y = by - 5;
+        if (k == div_at - 1) y -= DIV_EXTRA;   // divider is above it, off screen
         continue;
       }
+
+      if (first_seen_k < 0 && y <= CHAT_BOT) first_seen_k = k;
 
       const int bx = out ? (SCREEN_W - bub_w - 6) : 6;
 
@@ -1338,8 +1491,56 @@ void ChatScreen::draw() {
         _nhits++;
       }
 
-      y = by - 8;  // spacing between bubbles
+      y = by - BUB_GAP;  // spacing between bubbles
+
+      // "N new" divider above the first unread message
+      if (k == div_at - 1) {
+        const int ty = y - 8;           // 8 px text row, ending at the gap
+        if (ty >= CHAT_TOP && y <= CHAT_BOT) {
+          char lbl[16];
+          snprintf(lbl, sizeof(lbl), "%d new", _new_n);
+          const int tw = (int)strlen(lbl) * 6;
+          const int tx = (SCREEN_W - tw) / 2;
+          const int ly = y - 4;
+          c.drawFastHLine(8, ly, tx - 8 - 8, C_ACCENT);
+          c.drawFastHLine(tx + tw + 8, ly, SCREEN_W - 8 - (tx + tw + 8), C_ACCENT);
+          c.setTextSize(1);
+          c.setTextColor(C_ACCENT);
+          c.setCursor(tx, ty);
+          c.print(lbl);
+        }
+        y -= DIV_EXTRA;
+      }
     }
+  }
+
+  // Seen tracking: at the bottom everything is in view; otherwise anything
+  // newer than the newest fully visible bubble is still unseen.
+  if (trk) {
+    if (_scroll <= 0) _unseen = 0;
+    else if (first_seen_k >= 0 && first_seen_k < _unseen) _unseen = first_seen_k;
+  }
+
+  // ---- jump-to-newest pill, while scrolled up ----
+  if (t && t->count > 0 && _scroll > 0) {
+    char lbl[20];
+    const int more = trk ? incomingInNewest(t, _unseen) : 0;
+    if (more > 0) snprintf(lbl, sizeof(lbl), "v %d more", more);
+    else strcpy(lbl, "v newest");
+    const int pw = (int)strlen(lbl) * 6 + 16;
+    const int ph = 16;
+    const int px = SCREEN_W - 6 - pw;
+    const int py = CHAT_BOT - 4 - ph;
+    c.fillRoundRect(px, py, pw, ph, 8, C_ACCENT);
+    c.setTextSize(1);
+    c.setTextColor(C_BG);
+    c.setCursor(px + 8, py + 4);
+    c.print(lbl);
+    _pill_on = true;
+    _pill_x0 = px;
+    _pill_y0 = py;
+    _pill_x1 = px + pw;
+    _pill_y1 = py + ph;
   }
 
   // ---- tab bar drawn LAST so messages can never cover it ----
@@ -1408,9 +1609,14 @@ void ChatScreen::draw() {
     c.print(hint);
   } else if (_clen == 0) {
     c.setTextColor(C_FG_FAINT);
-    c.print(t && t->kind == TK_CHANNEL
-                ? "Message  (click=quick msgs)"
-                : "Type a message  (click=quick)");
+    if (_pill_on)   // scrolled up: Enter / click jumps to the newest message
+      c.print(t && t->kind == TK_CHANNEL
+                  ? "Message  (click=newest)"
+                  : "Type a message  (click=newest)");
+    else
+      c.print(t && t->kind == TK_CHANNEL
+                  ? "Message  (click=quick msgs)"
+                  : "Type a message  (click=quick)");
   } else {
     c.setTextColor(C_FG);
     c.print(shown);
@@ -1452,6 +1658,7 @@ void ChatScreen::clearCompose() {
 }
 
 bool ChatScreen::key(uint8_t k) {
+  _ack_unseen = _unseen;   // user is here: what is on screen now has been seen
   // Add contact/channel confirm dialog
   if (_add_dlg != SHARE_NONE) {
     if (k == 0x0D || k == 'y' || k == 'Y' || k == 'a' || k == 'A' ||
@@ -1500,6 +1707,7 @@ bool ChatScreen::key(uint8_t k) {
     return true;
   }
   if (k == 0x0D) {
+    if (_clen == 0 && _pill_on) { jumpNewest(); return true; }  // scrolled up -> newest
     if (_clen == 0) { _canned = 0; return true; }   // empty + enter -> quick messages
     sendCompose();
     return true;
@@ -1544,6 +1752,7 @@ bool ChatScreen::key(uint8_t k) {
 }
 
 bool ChatScreen::nav(NavEvent e) {
+  _ack_unseen = _unseen;
   if (_add_dlg != SHARE_NONE) {
     if (e == NAV_SELECT) { confirmAddShare(); return true; }
     if (e == NAV_BACK || e == NAV_LEFT) { _add_dlg = SHARE_NONE; return true; }
@@ -1590,12 +1799,16 @@ bool ChatScreen::nav(NavEvent e) {
     case NAV_DOWN:  _scroll -= 24; if (_scroll < 0) _scroll = 0; return true;
     case NAV_LEFT:  switchTab(-1); return true;
     case NAV_RIGHT: switchTab(1); return true;
-    case NAV_SELECT: if (_clen == 0) { _canned = 0; return true; } sendCompose(); return true;
+    case NAV_SELECT:
+      if (_clen == 0 && _pill_on) { jumpNewest(); return true; }   // scrolled up -> newest
+      if (_clen == 0) { _canned = 0; return true; }
+      sendCompose(); return true;
     default: return false;
   }
 }
 
 bool ChatScreen::touch(const TouchEvent& e) {
+  _ack_unseen = _unseen;
   if (_add_dlg != SHARE_NONE) {
     if (e.kind != TouchEvent::TAP) return true;
     // Dialog buttons: Add/Join left, Cancel right
@@ -1709,6 +1922,12 @@ bool ChatScreen::touch(const TouchEvent& e) {
   if (e.kind == TouchEvent::TAP) {
     // tab bar tap: cycle
     if (e.y < CHAT_TOP && e.y > STATUS_H) { switchTab(1); return true; }
+    // jump-to-newest pill (a little slack around it for fingers)
+    if (_pill_on && e.x >= _pill_x0 - 4 && e.x <= _pill_x1 + 4 &&
+        e.y >= _pill_y0 - 4 && e.y < CHAT_BOT) {
+      jumpNewest();
+      return true;
+    }
     // bubble tap: contact/channel share -> confirm; URL -> QR; else quote
     DeckThread* t = cur();
     if (!t) return true;
