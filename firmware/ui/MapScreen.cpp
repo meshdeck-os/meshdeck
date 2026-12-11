@@ -185,6 +185,7 @@ void MapScreen::draw() {
     }
   }
 
+  ui.trails.drawOnMap(c, _clat, _clon, _scale, C_MAP_BG);   // under nodes and pins
   drawNodes();
   MapOverlay::drawPins(ui, _clat, _clon, _scale, _scale >= 16, C_FG, C_MAP_BG);
 
@@ -206,6 +207,7 @@ void MapScreen::draw() {
 
   // header strip
   ui.drawStatusBar("Map");
+  ui.trails.drawBanner(ui);
   c.setTextColor(C_FG_FAINT);
   c.setCursor(6, SCREEN_H - 26);
   c.print("+/- zoom  c centre  m menu  hold=pin");
