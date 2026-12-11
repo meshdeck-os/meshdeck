@@ -364,6 +364,10 @@ int ChatScreen::buildActionList(const char* labels[CA_MAX]) {
   labels[n] = "Share contact...";  _act_ids[n++] = CA_SHARE_CONTACT;
   labels[n] = "Quick messages";    _act_ids[n++] = CA_QUICK;
   if (t && t->kind == TK_CHANNEL) { labels[n] = "Share this channel"; _act_ids[n++] = CA_SHARE_CHANNEL; }
+  if (t && t->kind == TK_CHANNEL && ui.channelMuteKey(t->channel_idx)) {   // #6
+    labels[n] = ui.channelMuted(t->channel_idx) ? "Unmute channel" : "Mute channel";
+    _act_ids[n++] = CA_MUTE;
+  }
   labels[n] = "Jump to latest";    _act_ids[n++] = CA_JUMP;
   labels[n] = "Message info";      _act_ids[n++] = CA_INFO;    // newest received message
   if (_clen > 0) { labels[n] = "Clear typed text"; _act_ids[n++] = CA_CLEAR; }
@@ -392,6 +396,12 @@ void ChatScreen::runAction(int which) {
       return;
     }
     case CA_DELETE:        _overlay = OV_DELETE; return;   // asks first
+    case CA_MUTE: {
+      DeckThread* t = cur();
+      if (t && t->kind == TK_CHANNEL) ui.setChannelMuted(t->channel_idx, !ui.channelMuted(t->channel_idx));
+      _overlay = OV_NONE;
+      return;
+    }
     default:               _overlay = OV_NONE; return;
   }
 }
@@ -1105,6 +1115,7 @@ struct BubbleLayout {
   bool out, show_name, has_share;
   char name[18];      // truncated, ASCII-safe sender
   char sig[24];       // hops + SNR on the name row
+  char rep[6];        // "x3" for collapsed repeats (#6)
   int  bub_w, text_max_w, bub_h;
 };
 
@@ -1147,6 +1158,11 @@ static void layoutBubble(GFXcanvas16& c, const DeckMsg* m, int cs, BubbleLayout&
     }
   }
 
+  // Collapsed identical repeats (#6): "x3" after the name
+  L.rep[0] = 0;
+  if (L.show_name && m->repeat >= 2) snprintf(L.rep, sizeof(L.rep), "x%u", (unsigned)m->repeat);
+  const int rep_w = L.rep[0] ? (int)strlen(L.rep) * 6 + 6 : 0;
+
   // Width first - height must use the *same* wrap width as drawRichText,
   // or multi-line text overflows into the next bubble.
   int bub_w = BUB_MAX_W;
@@ -1166,7 +1182,7 @@ static void layoutBubble(GFXcanvas16& c, const DeckMsg* m, int cs, BubbleLayout&
 
   // Name row needs: pad + name + gap + sig + pad
   if (L.show_name) {
-    int name_row_w = 7 + (int)strlen(L.name) * 6 + 8 + (int)strlen(L.sig) * 6 + 7;
+    int name_row_w = 7 + (int)strlen(L.name) * 6 + rep_w + 8 + (int)strlen(L.sig) * 6 + 7;
     if (want_w < name_row_w) want_w = name_row_w;
   }
 
@@ -1195,6 +1211,7 @@ int ChatScreen::newestHeight(DeckThread* t, int n) {
   for (int k = 0; k < n; k++) {
     DeckMsg* m = ui.store.msgAt(t, t->count - 1 - k);
     if (!m) continue;
+    if (!(m->flags & MF_OUT) && ui.mutes.senderBlocked(m->sender)) continue;   // hidden (#6)
     BubbleLayout L;
     layoutBubble(c, m, cs, L);
     h += L.bub_h + BUB_GAP;
@@ -1376,12 +1393,15 @@ void ChatScreen::draw() {
       if (!m) continue;
       const int k = t->count - 1 - i;   // 0 = newest
 
+      // Blocked node (#6): hide lines received before the block too
+      if (!(m->flags & MF_OUT) && ui.mutes.senderBlocked(m->sender)) continue;
       BubbleLayout L;
       layoutBubble(c, m, cs, L);
       const bool out = L.out;
       const bool show_name = L.show_name;
       const char* namebuf = L.name;
       const char* sig = L.sig;
+      const char* rep = L.rep;
       const int bub_w = L.bub_w;
       const int text_max_w = L.text_max_w;
       const bool has_share = L.has_share;
@@ -1413,6 +1433,11 @@ void ChatScreen::draw() {
         c.setTextColor(nameColor(m->sender));
         c.setCursor(bx + 7, ty);
         c.print(namebuf);
+        if (rep[0]) {
+          c.setTextColor(C_ACCENT);
+          c.setCursor(bx + 7 + (int)strlen(namebuf) * 6 + 6, ty);
+          c.print(rep);
+        }
 
         c.setTextColor(C_FG_FAINT);
         int rw = (int)strlen(sig) * 6;
@@ -1558,7 +1583,8 @@ void ChatScreen::draw() {
       snprintf(label, sizeof(label), "%s%s",
                tt->kind == TK_CHANNEL ? "#" : "", nm);
 
-      const int w = (int)strlen(label) * 6 + 12;
+      const bool muted = ui.threadMuted(tt);   // #6
+      const int w = (int)strlen(label) * 6 + 12 + (muted ? 8 : 0);
       const bool selt = (i == _tab);
 
       if (selt) {
@@ -1569,8 +1595,14 @@ void ChatScreen::draw() {
       c.setCursor(tx + 6, STATUS_H + 5);
       c.print(label);
 
+      if (muted) {
+        // small "off" mark: circle with a slash, after the name
+        const int mx = tx + w - 9, my = STATUS_H + 8;
+        c.drawCircle(mx, my, 3, C_FG_FAINT);
+        c.drawLine(mx - 2, my + 2, mx + 2, my - 2, C_FG_FAINT);
+      }
       if (tt->unread > 0 && !selt) {
-        c.fillCircle(tx + w - 3, STATUS_H + 4, 3, C_RED);
+        c.fillCircle(tx + w - 3, STATUS_H + 4, 3, muted ? C_FG_FAINT : C_RED);
       }
       tx += w + 4;
     }

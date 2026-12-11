@@ -146,6 +146,24 @@ const uint8_t* MessageStore::routeOf(const DeckThread* t, const DeckMsg* m) cons
   return r[0] == ROUTE_NONE ? nullptr : r;
 }
 
+DeckMsg* MessageStore::collapseRepeat(DeckThread* t, const char* sender, const char* text,
+                                      uint32_t ts, uint32_t window_s) {
+  if (!t || !sender || !sender[0] || !text) return nullptr;
+  for (int i = t->count - 1; i >= 0; i--) {
+    DeckMsg* m = msgAt(t, i);
+    if (!m || (m->flags & MF_OUT) || strcmp(m->sender, sender) != 0) continue;
+    // m is this sender's previous line - collapse only if it is the same text
+    if ((m->flags & MF_VOICE) || strcmp(m->text, text) != 0) return nullptr;
+    uint32_t age = ts >= m->ts ? ts - m->ts : m->ts - ts;
+    if (age > window_s) return nullptr;
+    if (m->repeat < 2) m->repeat = 2;
+    else if (m->repeat < 255) m->repeat++;
+    _dirty_at = millis();
+    return m;
+  }
+  return nullptr;
+}
+
 bool MessageStore::markDelivered(uint32_t ack) {
   if (ack == 0) return false;
   for (int i = 0; i < _num; i++) {

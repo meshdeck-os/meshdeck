@@ -7,6 +7,7 @@
 #include "../AbstractUITask.h"
 #include "DeckHW.h"
 #include "MessageStore.h"
+#include "MuteList.h"
 #include "SDMap.h"
 #include "NewMap.h"
 #include "Waypoints.h"
@@ -326,6 +327,16 @@ public:
   bool rekeyChannel(int mesh_idx, const char* psk_base64);        // empty = new random key
   bool removeChannel(int mesh_idx);                               // clear slot (companion-compatible)
   void openQR(const char* url);
+
+  // mute / block (roadmap #6, persisted in /mute.cfg)
+  MuteList mutes;
+  uint32_t channelMuteKey(int mesh_idx);          // 0 = no such channel
+  bool channelMuted(int mesh_idx);
+  void setChannelMuted(int mesh_idx, bool on);    // toasts the result
+  bool threadMuted(DeckThread* t);                // muted channel thread
+  bool contactBlocked(const uint8_t* pub6) const { return mutes.isBlocked(pub6, 6); }
+  void setContactBlocked(const ContactInfo& c, bool on);  // toasts the result
+  int  unreadBadgeCount();                        // unread, not counting muted channels
   int  pendingThread() const { return _pending_thread; }
   void clearPendingThread() { _pending_thread = -1; }
   const char* qrUrl() const { return _qr_url; }

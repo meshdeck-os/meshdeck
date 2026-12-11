@@ -345,6 +345,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   if (_wifi_want && _wifi_ssid[0]) { WiFi.mode(WIFI_STA); WiFi.begin(_wifi_ssid, _wifi_pass); }
 
   store.begin();
+  mutes.load();
   loadRoomCreds();
   // Auto-login saved rooms a few seconds after boot (mesh + paths settle)
   if (_room_cred_n > 0) _auto_login_at = millis() + 8000;
@@ -778,6 +779,56 @@ void UITask::openChannel(int channel_idx) {
   }
   DeckThread* t = store.forChannel((uint8_t)channel_idx, ch.name[0] ? ch.name : "channel");
   if (t) openThread(store.indexOf(t));
+}
+
+// ---- mute / block (roadmap #6) ----
+
+uint32_t UITask::channelMuteKey(int mesh_idx) {
+  ChannelDetails ch;
+  if (!mesh || mesh_idx < 0 || !mesh->getChannel(mesh_idx, ch) || !channelSlotOccupied(ch))
+    return 0;
+  // FNV-1a over the secret: identifies the channel itself, not its slot
+  uint32_t h = 2166136261u;
+  for (size_t i = 0; i < sizeof(ch.channel.secret); i++) {
+    h ^= ch.channel.secret[i];
+    h *= 16777619u;
+  }
+  return h ? h : 1;
+}
+
+bool UITask::channelMuted(int mesh_idx) {
+  return mutes.channelMuted(channelMuteKey(mesh_idx));
+}
+
+void UITask::setChannelMuted(int mesh_idx, bool on) {
+  uint32_t k = channelMuteKey(mesh_idx);
+  if (!k) { toast("No such channel", C_RED); return; }
+  if (!mutes.setChannelMuted(k, on)) {
+    toast("Mute list full (16)", C_YELLOW);
+    return;
+  }
+  toast(on ? "Channel muted" : "Channel unmuted", on ? C_FG_DIM : C_GREEN);
+}
+
+bool UITask::threadMuted(DeckThread* t) {
+  return t && t->kind == TK_CHANNEL && channelMuted(t->channel_idx);
+}
+
+void UITask::setContactBlocked(const ContactInfo& c, bool on) {
+  if (!mutes.setBlocked(c.id.pub_key, c.name, on)) {
+    toast("Block list full (32)", C_YELLOW);
+    return;
+  }
+  toast(on ? "Blocked - hidden everywhere" : "Unblocked", on ? C_YELLOW : C_GREEN);
+}
+
+int UITask::unreadBadgeCount() {
+  int n = 0;
+  for (int i = 0; i < store.numThreads(); i++) {
+    DeckThread* t = store.thread(i);
+    if (t && t->unread && !threadMuted(t)) n += t->unread;
+  }
+  return n;
 }
 
 int UITask::addChannelNamed(const char* name, const char* psk_base64) {
@@ -1243,11 +1294,18 @@ void UITask::onContactMsg(const ContactInfo& from, const char* text, uint32_t se
     StrHelper::strncpy(body_clean, "(message)", sizeof(body_clean));
   }
 
+  // Blocked node (#6): by public key (the DM sender, or a room post's 4-byte
+  // author prefix), or by author name for room posts that carry no prefix.
+  // Room session bookkeeping below still runs; only the UI side is skipped.
+  const bool blocked = mutes.isBlocked(from.id.pub_key, 6) ||
+                       (sender_prefix && mutes.isBlocked(sender_prefix, 4)) ||
+                       (from.type == ADV_TYPE_ROOM && mutes.senderBlocked(sender_clean));
+
   // ---- store + UI ----
-  DeckThread* t = store.forContact(from.id.pub_key, from.name);
+  DeckThread* t = blocked ? nullptr : store.forContact(from.id.pub_key, from.name);
   if (t) {
     attachRxRoute(t, store.addMsg(t, sender_clean, body_clean, ts, 0, (int8_t)(snr * 4), path_len, 0));
-  } else {
+  } else if (!blocked) {
     termLog(C_TERM_ERR, "store full - dropped msg from %s", from.name);
   }
 
@@ -1264,13 +1322,19 @@ void UITask::onContactMsg(const ContactInfo& from, const char* text, uint32_t se
     // Extend backlog sync quiet timer (each post = more coming)
     if (from.type == ADV_TYPE_ROOM)
       noteRoomSyncRx(from.id.pub_key);
-    char line[72];
-    snprintf(line, sizeof(line), "%s: %.48s", sender_clean, body_clean);
-    // Only into the console for *this* room/repeater (not the open peer)
-    repLogFrom(from, line);
+    if (!blocked) {
+      char line[72];
+      snprintf(line, sizeof(line), "%s: %.48s", sender_clean, body_clean);
+      // Only into the console for *this* room/repeater (not the open peer)
+      repLogFrom(from, line);
+    }
     termLog(C_TERM_RX, "[room/%s] %s: %s", from.name, sender_clean, body_clean);
   } else {
     termLog(C_TERM_RX, "[DM] %s: %s", sender_clean, body_clean);
+  }
+  if (blocked) {
+    termLog(C_TERM_SYS, "hidden: %s is blocked", sender_clean);
+    return;
   }
 
   char buf[48];
@@ -1351,12 +1415,31 @@ void UITask::onChannelMsg(uint8_t channel_idx, const char* channel_name, const c
   if (!body_clean[0] && body && body[0])
     StrHelper::strncpy(body_clean, "(message)", sizeof(body_clean));
 
+  termLog(C_TERM_RX, "[#%s] %s", channel_name, text);
+
+  // Blocked node (#6): channel lines only carry "Name: text", so match the name
+  if (mutes.senderBlocked(sender)) {
+    termLog(C_TERM_SYS, "hidden: %s is blocked", sender);
+    return;
+  }
+
   DeckThread* t = store.forChannel(channel_idx, channel_name);
   if (t) {
+    // Same text from the same sender within an hour: count it on the earlier
+    // line ("x2") instead of a new line, with no unread, sound or popup.
+    if (store.collapseRepeat(t, sender, body_clean, msg_ts, 3600)) {
+      _dirty = true;
+      return;
+    }
     attachRxRoute(t, store.addMsg(t, sender, body_clean, msg_ts, 0, (int8_t)(snr * 4), path_len, 0));
   }
 
-  termLog(C_TERM_RX, "[#%s] %s", channel_name, text);
+  // Muted channel (#6): stored and counted, but no popup, sound or wake-up
+  if (channelMuted(channel_idx)) {
+    _dirty = true;
+    return;
+  }
+
   char buf[48];
   snprintf(buf, sizeof(buf), "#%s %.20s", channel_name, text);
   if (_cur != SCR_CHAT) toast(buf, C_ACCENT);
@@ -1951,7 +2034,7 @@ void UITask::drawStatusBar(const char* title) {
   }
 
   // unread badge
-  int unread = ((UITask*)this)->store.totalUnread();
+  int unread = unreadBadgeCount();   // muted channels don't add to the badge
   if (unread > 0) {
     x -= 24;
     c.fillRoundRect(x, 3, 20, 12, 6, C_RED);

@@ -5,6 +5,7 @@
  */
 #include <Arduino.h>
 #include <helpers/ContactInfo.h>
+#include <stddef.h>
 
 #define MD_MAX_THREADS   32
 #define MD_THREAD_MSGS   48
@@ -35,10 +36,16 @@ struct DeckMsg {
   uint8_t  flags;
   char sender[MD_SENDER_LEN];     // display name (channel messages)
   char text[MD_TEXT_LEN];
+  // Identical repeats collapsed into this line (0/1 = shown once, n = "xn").
+  // Sits in what used to be padding, so the saved message file is unchanged.
+  uint8_t  repeat;
   // Voice payload (only valid when MF_VOICE is set)
   uint16_t voice_len = 0;
   uint8_t* voice_data = nullptr;   // PSRAM, owned by the msg
 };
+
+static_assert(offsetof(DeckMsg, voice_len) == offsetof(DeckMsg, text) + MD_TEXT_LEN + 1,
+              "DeckMsg layout changed - saved message history would no longer load");
 
 // DeckThread.kind
 #define TK_CHANNEL 0
@@ -75,6 +82,10 @@ public:
   // Route record for a message (see MD_ROUTE_REC), or nullptr if none was kept.
   void setRoute(DeckThread* t, const DeckMsg* m, uint8_t kind, uint8_t path_len, const uint8_t* path);
   const uint8_t* routeOf(const DeckThread* t, const DeckMsg* m) const;
+  // If the sender's previous incoming line in t has the same text and is at most
+  // window_s old, count this one on it ("x2", "x3"...) and return it; else nullptr.
+  DeckMsg* collapseRepeat(DeckThread* t, const char* sender, const char* text,
+                          uint32_t ts, uint32_t window_s);
   bool markDelivered(uint32_t ack);                 // returns true if an outgoing msg matched
   void markTimedOut();                              // newest un-acked outgoing -> failed
   void markRead(DeckThread* t);
