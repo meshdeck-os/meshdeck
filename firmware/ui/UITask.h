@@ -8,6 +8,7 @@
 #include "DeckHW.h"
 #include "MessageStore.h"
 #include "MuteList.h"
+#include "DeliveryTrack.h"
 #include "SDMap.h"
 #include "NewMap.h"
 #include "Waypoints.h"
@@ -174,6 +175,7 @@ public:
                      const uint8_t* path_snrs, uint8_t snr_count, float final_snr) override;
   void onTelemetryResponse(const ContactInfo& from, const uint8_t* lpp, uint8_t len) override;
   void onSendTimeout() override;
+  void onOwnFloodEcho(const uint8_t* hash, uint8_t path_len, const uint8_t* path) override;
   void logF(const char* fmt, ...) override;
 
   // ---- services for screens ----
@@ -308,6 +310,10 @@ public:
   bool sendDM(const uint8_t* pub_prefix, const char* text);       // to contact by 6-byte prefix
   bool sendChannel(uint8_t channel_idx, const char* text);
   void openThread(int thread_idx);                                // jumps to chat screen
+  // delivery status (DeliveryTrack.cpp): live detail for recent sends, or nullptr
+  DTEntry* delivery(const DeckMsg* m) { return dtrack.find(m); }
+  bool deliveryLive(const DeckThread* t) { return dtrack.live(t); }
+  bool resendDM(DeckThread* t, DeckMsg* m);                       // a Not delivered DM, in place
 
   // channels (mesh slot indices; empty slots have blank name + zero secret)
   int  channelCount();                                            // occupied slots only
@@ -568,6 +574,12 @@ private:
   uint8_t _rx_route_len = 0;
   uint8_t _rx_route[MD_ROUTE_BYTES];
   void    attachRxRoute(DeckThread* t, DeckMsg* m);
+
+  // delivery status of our sends (DeliveryTrack.cpp)
+  DeliveryTrack dtrack;
+  void trackSent(DeckThread* t, DeckMsg* m, uint32_t pkt_ts, uint32_t ack,
+                 uint32_t timeout_ms, uint8_t route);
+  void deliveryTick();
 
   // serial terminal input
   char _ser_line[96];

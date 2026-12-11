@@ -160,6 +160,9 @@ public:
   // we got it (our clock), and whether we are admin (1), guest (0) or the
   // reply didn't say (-1). false if no reply seen this boot.
   bool getLoginInfo(const uint8_t* prefix6, uint32_t& their_clock, uint32_t& our_clock, int8_t& is_admin) const;
+  // Packet hash of the text message (DM or channel) we just flooded, if one
+  // went out since the last call. Repeats of it come back via onOwnFloodEcho.
+  bool takeOwnTextFlood(uint8_t* hash_out);
 
 
 protected:
@@ -317,6 +320,12 @@ private:
     uint32_t ack;
     ContactInfo* contact;
   };
+  // MeshDeck: our own flood text packets, for "heard xN" (see filterRecvFloodPacket)
+  void noteOwnFlood(const mesh::Packet* pkt);
+  uint8_t _own_flood_hash[MAX_HASH_SIZE] = {0};
+  bool _own_flood_new = false;
+  unsigned long _echo_watch_until = 0;
+
   #define EXPECTED_ACK_TABLE_SIZE 8
   AckTableEntry expected_ack_table[EXPECTED_ACK_TABLE_SIZE]; // circular table
   int next_ack_idx;

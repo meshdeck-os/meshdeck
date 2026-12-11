@@ -293,6 +293,89 @@ static bool messageHasShare(const char* text) {
   return findChannelShare(text, ch);
 }
 
+// ---------------------------------------------------------------- delivery status
+
+// The line under an outgoing bubble: a = the state, b = detail after it.
+// Returns false when the bubble gets no line: older delivered DMs keep just
+// the tick, and channel messages only show one when there is something to say.
+static bool deliveryLine(UITask& ui, const DeckThread* t, const DeckMsg* m, bool newest_out,
+                         char* a, size_t asz, uint16_t& ac, char* b, size_t bsz, uint16_t& bc) {
+  a[0] = b[0] = 0;
+  ac = C_FG_DIM;
+  bc = C_FG_FAINT;
+  if (!t || !m || !(m->flags & MF_OUT) || (m->flags & MF_VOICE)) return false;
+  DTEntry* e = ui.delivery(m);
+  const unsigned long age_s = e ? (millis() - e->sent_ms) / 1000 : 0;
+
+  if (t->kind == TK_CHANNEL) {
+    if (!e || !e->nhashes) return false;
+    if (e->nechoes) {
+      snprintf(a, asz, "heard x%u", (unsigned)e->nechoes);
+      ac = C_CYAN;
+    } else if (!newest_out) {
+      return false;
+    } else if (millis() - e->sent_ms < DT_LIVE_MS) {
+      snprintf(a, asz, "listening for repeats...");
+      ac = C_FG_FAINT;
+    } else {
+      snprintf(a, asz, "no repeat heard");
+      ac = C_FG_FAINT;
+    }
+    return true;
+  }
+
+  if (m->flags & MF_DELIVERED) {
+    if (!newest_out) return false;
+    snprintf(a, asz, "Delivered");
+    ac = C_GREEN;
+    if (e) {
+      char route[16];
+      const uint8_t hops = e->route & 63;
+      if (e->route == 0xFF) snprintf(route, sizeof(route), "flood");
+      else if (hops == 0) snprintf(route, sizeof(route), "direct");
+      else snprintf(route, sizeof(route), "%u hop%s", (unsigned)hops, hops == 1 ? "" : "s");
+      if (e->trip_ms)
+        snprintf(b, bsz, "%s, %lu.%lus", route, (unsigned long)(e->trip_ms / 1000),
+                 (unsigned long)((e->trip_ms % 1000) / 100));
+      else
+        snprintf(b, bsz, "%s", route);
+    }
+    return true;
+  }
+  if (m->flags & MF_FAILED) {
+    snprintf(a, asz, "Not delivered");
+    ac = C_RED;
+    snprintf(b, bsz, "tap to resend");
+    return true;
+  }
+  if (!e) { snprintf(a, asz, "Waiting..."); return true; }
+  snprintf(a, asz, "Waiting %lus", age_s);
+  if (e->nechoes) {
+    snprintf(b, bsz, "heard x%u", (unsigned)e->nechoes);
+    bc = C_CYAN;
+  }
+  return true;
+}
+
+int ChatScreen::newestOut(bool failed_only) {
+  DeckThread* t = cur();
+  for (int i = t ? t->count - 1 : -1; i >= 0; i--) {
+    DeckMsg* m = ui.store.msgAt(t, i);
+    if (!m || !(m->flags & MF_OUT)) continue;
+    if (!failed_only) return i;
+    if ((m->flags & MF_FAILED) && !(m->flags & MF_VOICE)) return i;
+  }
+  return -1;
+}
+
+void ChatScreen::tick1s() {
+  // only the chat itself and Message info show live delivery state
+  if (_canned >= 0 || _add_dlg != SHARE_NONE) return;
+  if (_overlay != OV_NONE && _overlay != OV_MSG_INFO) return;
+  DeckThread* t = cur();
+  if (t && ui.deliveryLive(t)) ui.requestDraw();
+}
+
 void ChatScreen::enter() {
   // Re-entered without leave() (openThread while already in Chat): settle the
   // thread we were looking at before switching.
@@ -370,6 +453,10 @@ int ChatScreen::buildActionList(const char* labels[CA_MAX]) {
   }
   labels[n] = "Jump to latest";    _act_ids[n++] = CA_JUMP;
   labels[n] = "Message info";      _act_ids[n++] = CA_INFO;    // newest received message
+  if (newestOut(false) >= 0) { labels[n] = "Sent message info"; _act_ids[n++] = CA_SENT_INFO; }
+  if (t && t->kind == TK_CONTACT && newestOut(true) >= 0) {
+    labels[n] = "Resend failed message"; _act_ids[n++] = CA_RESEND;
+  }
   if (_clen > 0) { labels[n] = "Clear typed text"; _act_ids[n++] = CA_CLEAR; }
   if (t) { labels[n] = "Delete this chat..."; _act_ids[n++] = CA_DELETE; }
   return n;
@@ -400,6 +487,22 @@ void ChatScreen::runAction(int which) {
       DeckThread* t = cur();
       if (t && t->kind == TK_CHANNEL) ui.setChannelMuted(t->channel_idx, !ui.channelMuted(t->channel_idx));
       _overlay = OV_NONE;
+      return;
+    }
+    case CA_SENT_INFO: {
+      int idx = newestOut(false);
+      if (idx < 0) { _overlay = OV_NONE; return; }
+      openMsgInfo(idx);
+      return;
+    }
+    case CA_RESEND: {
+      int idx = newestOut(true);
+      DeckThread* t = cur();
+      _overlay = OV_NONE;
+      if (idx >= 0 && ui.resendDM(t, ui.store.msgAt(t, idx))) {
+        ui.toast("Resending", C_ACCENT);
+        _scroll = 0;
+      }
       return;
     }
     default:               _overlay = OV_NONE; return;
@@ -650,6 +753,19 @@ void ChatScreen::infoTrace() {
   if (live && ui.startTrace(*live)) { _overlay = OV_NONE; ui.go(SCR_TRACE); }
 }
 
+bool ChatScreen::infoCanResend() {
+  DeckThread* t = cur();
+  DeckMsg* m = t ? ui.store.msgAt(t, _info_idx) : nullptr;
+  return m && t->kind == TK_CONTACT && (m->flags & MF_OUT) && (m->flags & MF_FAILED) &&
+         !(m->flags & MF_VOICE);
+}
+
+void ChatScreen::infoResend() {
+  if (!infoCanResend()) return;
+  DeckThread* t = cur();
+  if (ui.resendDM(t, ui.store.msgAt(t, _info_idx))) ui.toast("Resending", C_ACCENT);
+}
+
 void ChatScreen::drawMsgInfo() {
   GFXcanvas16& c = ui.cv();
   c.fillScreen(C_BG);                       // opaque: no chat pixels underneath
@@ -688,9 +804,79 @@ void ChatScreen::drawMsgInfo() {
   y += 16;
 
   if (out) {
-    c.setTextColor(C_FG_DIM);
+    DTEntry* e = ui.delivery(m);
+    const bool dm = t->kind == TK_CONTACT;
+    if (!dm) {
+      c.setTextColor(C_FG);
+      c.setCursor(8, y);
+      c.print("Channel message: no delivery receipt.");
+      y += 16;
+    } else {
+      // status, spelled out
+      uint16_t sc = C_FG_DIM;
+      if (m->flags & MF_DELIVERED) { snprintf(line, sizeof(line), "Delivered"); sc = C_GREEN; }
+      else if (m->flags & MF_FAILED) { snprintf(line, sizeof(line), "Not delivered (no ACK came back)"); sc = C_RED; }
+      else if (e) snprintf(line, sizeof(line), "Waiting for ACK  %lus",
+                           (unsigned long)((millis() - e->sent_ms) / 1000));
+      else snprintf(line, sizeof(line), "Waiting for ACK");
+      c.setTextColor(C_FG_DIM);
+      c.setCursor(8, y);
+      c.print("Status: ");
+      c.setTextColor(sc);
+      c.print(line);
+      y += 16;
+      // how it went out
+      const uint8_t hops = m->hops & 63;
+      if (m->hops == 0xFF) snprintf(line, sizeof(line), "Sent by flood (no route known yet)");
+      else if (hops == 0) snprintf(line, sizeof(line), "Sent direct, no repeaters");
+      else snprintf(line, sizeof(line), "Sent along a %u-hop route", (unsigned)hops);
+      c.setTextColor(C_FG);
+      c.setCursor(8, y);
+      c.print(line);
+      y += MI_LINE;
+      if (e && e->trip_ms && (m->flags & MF_DELIVERED)) {
+        snprintf(line, sizeof(line), "ACK came back after %lu.%lu s",
+                 (unsigned long)(e->trip_ms / 1000), (unsigned long)((e->trip_ms % 1000) / 100));
+        c.setCursor(8, y);
+        c.print(line);
+        y += MI_LINE;
+      }
+      y += 5;
+    }
+
+    // repeats of our own flood packet
+    c.setTextColor(C_FG_FAINT);
     c.setCursor(8, y);
-    c.print("Sent by you, so there is no incoming route.");
+    if (!e) {
+      c.print("Repeats: not tracked (sent before a restart)");
+    } else if (!e->nhashes) {
+      c.print("Repeats: not counted for direct-route sends");
+    } else if (!e->nechoes) {
+      c.print("No repeater heard repeating it yet");
+    } else {
+      snprintf(line, sizeof(line), "Heard repeated by %u repeater%s:", (unsigned)e->nechoes,
+               e->nechoes == 1 ? "" : "s");
+      c.print(line);
+      const int top = y + MI_LINE;
+      int rows = (MI_BTN_Y - 4 - top) / MI_LINE;
+      if (rows < 1) rows = 1;
+      const int kept = e->nechoes < DT_ECHO_IDS ? e->nechoes : DT_ECHO_IDS;
+      const int cols = kept > rows ? 2 : 1;
+      const int colw = (SCREEN_W - 16) / cols;
+      const int show = kept <= rows * cols ? kept : rows * cols;
+      for (int h = 0; h < show; h++) {
+        const uint32_t id = e->echo_ids[h];
+        uint8_t hsz = (uint8_t)(id >> 24);
+        if (hsz > 3) hsz = 3;
+        const uint8_t hb[3] = { (uint8_t)(id >> 16), (uint8_t)(id >> 8), (uint8_t)id };
+        ui.fmtRouteHop(buf, sizeof(buf), hb, hsz);
+        char fit[48];
+        ellipsize(fit, (size_t)(colw / 6), buf);
+        c.setTextColor(C_FG);
+        c.setCursor(8 + (h / rows) * colw, top + (h % rows) * MI_LINE);
+        c.print(fit);
+      }
+    }
   } else {
     // hops + signal
     const uint8_t hops = m->hops == 0xFF ? 0xFF : (m->hops & 63);
@@ -780,6 +966,11 @@ void ChatScreen::drawMsgInfo() {
     c.setTextColor(C_FG_FAINT);
     c.setCursor(MI_BTN_X + MI_BTN_W + 8, MI_BTN_Y + 7);
     c.print("then trace");
+  } else if (out && infoCanResend()) {
+    c.drawRoundRect(MI_BTN_X, MI_BTN_Y, MI_BTN_W, MI_BTN_H, 4, C_ACCENT);
+    c.setTextColor(C_ACCENT);
+    c.setCursor(MI_BTN_X + 10, MI_BTN_Y + 7);
+    c.print("r  Resend");
   } else if (!out) {
     c.setTextColor(C_FG_FAINT);
     c.setCursor(8, MI_BTN_Y + 2);
@@ -1387,6 +1578,7 @@ void ChatScreen::draw() {
     int y = CHAT_BOT - 4 + _scroll;
     bool dbg_once = true;
     const int cs = chatTextSize(ui);
+    const int newest_out = newestOut(false);
 
     for (int i = t->count - 1; i >= 0 && y > CHAT_TOP; i--) {
       DeckMsg* m = ui.store.msgAt(t, i);
@@ -1407,7 +1599,14 @@ void ChatScreen::draw() {
       const bool has_share = L.has_share;
       const int bub_h = L.bub_h;
 
-      const int by = y - bub_h;
+      // delivery line under our own bubbles ("Delivered", "Waiting 12s", "heard x3")
+      char st_a[32], st_b[24];
+      uint16_t st_ac, st_bc;
+      const bool st = out && deliveryLine(ui, t, m, i == newest_out, st_a, sizeof(st_a), st_ac,
+                                          st_b, sizeof(st_b), st_bc);
+      const int sub_h = st ? 11 : 0;
+
+      const int by = y - sub_h - bub_h;
 
       // Entirely above the chat window - stop
       if (by + bub_h <= CHAT_TOP) break;
@@ -1506,6 +1705,19 @@ void ChatScreen::draw() {
       } else {
         c.setCursor(bx + bub_w + 4, by + bub_h - 8);
         c.print(ago);
+      }
+
+      if (st) {   // right-aligned under the bubble
+        const int wa = (int)strlen(st_a) * 6, wb = st_b[0] ? 12 + (int)strlen(st_b) * 6 : 0;
+        const int sx = SCREEN_W - 6 - wa - wb;
+        c.setTextColor(st_ac);
+        c.setCursor(sx, by + bub_h + 2);
+        c.print(st_a);
+        if (st_b[0]) {
+          c.setTextColor(st_bc);
+          c.setCursor(sx + wa + 12, by + bub_h + 2);
+          c.print(st_b);
+        }
       }
 
       if (_nhits < 24) {
@@ -1707,6 +1919,7 @@ bool ChatScreen::key(uint8_t k) {
   if (_overlay == OV_MSG_INFO) {
     if (k == 't' || k == 'T') { infoTrace(); return true; }
     if (k == 's' || k == 'S') { infoSave(); return true; }
+    if (k == 'r' || k == 'R') { infoResend(); return true; }
     if (k == 0x0D || k == 0x1B || k == 0x08 || k == 0x7F || k == '`') _overlay = OV_NONE;
     return true;                            // the typed line underneath stays untouched
   }
@@ -1870,6 +2083,7 @@ bool ChatScreen::touch(const TouchEvent& e) {
     if (e.y >= MI_BTN_Y && e.x >= MI_BTN_X && e.x < MI_BTN_X + MI_BTN_W) {
       if (infoContact(ct) && ct.out_path_len != 0xFF) { infoTrace(); return true; }
       if (infoHeard(ct))   { infoSave(); return true; }   // the card then offers Trace
+      if (infoCanResend()) { infoResend(); return true; }
     }
     _overlay = OV_NONE;                     // tap anywhere else closes
     return true;
@@ -1967,11 +2181,11 @@ bool ChatScreen::touch(const TouchEvent& e) {
       if (e.y >= _hits[i].y0 && e.y <= _hits[i].y1) {
         DeckMsg* m = ui.store.msgAt(t, _hits[i].msg_idx);
         if (!m) return true;
-        // tap a failed (red x) outgoing message to resend it
+        // tap a Not delivered outgoing message to resend it (in place: the
+        // same bubble goes back to Waiting)
         if ((m->flags & MF_OUT) && (m->flags & MF_FAILED)) {
-          if (t->kind == TK_CONTACT) ui.sendDM(t->pub_prefix, m->text);
-          else ui.sendChannel(t->channel_idx, m->text);
-          ui.toast("Resending message", C_ACCENT);
+          bool ok = t->kind == TK_CONTACT ? ui.resendDM(t, m) : ui.sendChannel(t->channel_idx, m->text);
+          if (ok) ui.toast("Resending message", C_ACCENT);
           return true;
         }
         // Official meshcore:// contact or channel share links
