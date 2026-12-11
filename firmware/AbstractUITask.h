@@ -77,6 +77,10 @@ public:
   virtual void onAdvertSeen(const ContactInfo& contact, bool is_new, uint8_t path_len) {}
   // every raw LoRa packet received (drives activity LED/noise screen/terminal)
   virtual void onRawRx(float snr, float rssi, int len) {}
+  // a node answered a zero-hop discover request (repeater scan). snr_in4 is how
+  // well it heard us, snr_out4 how well we heard it (both dB x 4).
+  virtual void onDiscoverResp(uint8_t node_type, const uint8_t* pub_key, int8_t snr_in4,
+                              int8_t snr_out4, uint32_t tag) {}
   // trace route result
   virtual void onTraceResult(uint32_t tag, uint8_t path_len, const uint8_t* path_hashes,
                              const uint8_t* path_snrs, uint8_t snr_count, float final_snr) {}

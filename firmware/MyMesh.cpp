@@ -1116,7 +1116,35 @@ void MyMesh::onContactResponse(const ContactInfo &contact, const uint8_t *data, 
   }
 }
 
+// Node discover (MeshCore control packets, zero-hop). Repeaters answer a
+// request with [0x90 | node type][SNR they heard us at, x4][tag:4][pub key].
+#define CTL_DISCOVER_REQ   0x80
+#define CTL_DISCOVER_RESP  0x90
+
+uint32_t MyMesh::sendRepeaterScan() {
+  uint8_t data[10];
+  data[0] = CTL_DISCOVER_REQ;            // low bit 0: replies carry the full key
+  data[1] = (1 << ADV_TYPE_REPEATER);    // only repeaters should answer
+  uint32_t tag = 0;
+  getRNG()->random((uint8_t*)&tag, 4);
+  if (tag == 0) tag = 1;
+  memcpy(&data[2], &tag, 4);
+  uint32_t since = 0;                    // answer whatever their settings age
+  memcpy(&data[6], &since, 4);
+  auto pkt = createControlData(data, sizeof(data));
+  if (!pkt) return 0;
+  sendZeroHop(pkt);
+  return tag;
+}
+
 void MyMesh::onControlDataRecv(mesh::Packet *packet) {
+  if (_ui && packet->payload_len >= 6 + PUB_KEY_SIZE
+      && (packet->payload[0] & 0xF0) == CTL_DISCOVER_RESP) {
+    uint32_t tag;
+    memcpy(&tag, &packet->payload[2], 4);
+    _ui->onDiscoverResp(packet->payload[0] & 0x0F, &packet->payload[6],
+                        (int8_t)packet->payload[1], packet->_snr, tag);
+  }
   if (packet->payload_len + 4 > sizeof(out_frame)) {
     MESH_DEBUG_PRINTLN("onControlDataRecv(), payload_len too long: %d", packet->payload_len);
     return;

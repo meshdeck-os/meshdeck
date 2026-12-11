@@ -1604,6 +1604,13 @@ void UITask::repLog(const char* from, const char* text) {
   if (r) r->onCliResponse(fbuf, tbuf);
 }
 
+void UITask::onDiscoverResp(uint8_t node_type, const uint8_t* pub_key, int8_t snr_in4,
+                            int8_t snr_out4, uint32_t tag) {
+  if (node_type != ADV_TYPE_REPEATER) return;
+  RepeatersScreen* r = (RepeatersScreen*)_screens[SCR_REPEATERS];
+  if (r && r->onScanReply(pub_key, snr_in4, snr_out4, tag) && _cur == SCR_REPEATERS) _dirty = true;
+}
+
 void UITask::repLogFrom(const ContactInfo& from, const char* text) {
   char fbuf[32], tbuf[72];
   StrHelper::strncpy(fbuf, from.name[0] ? from.name : "?", sizeof(fbuf));
