@@ -6,7 +6,8 @@
  * N*60 (>= GPS_CYCLE_MIN_SECS). The GPS is then woken once per interval, kept
  * on until it has a fix and has set the clock (or for at most 3 minutes), and
  * then told to sleep until the next interval. "on" (interval < 5 min) and "off"
- * behave exactly as before.
+ * behave exactly as before. While a trail is recording or the coverage log is
+ * on, the cycle pauses and the module stays awake (both need a live fix).
  */
 #include <Arduino.h>
 

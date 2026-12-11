@@ -20,7 +20,7 @@
  * From a browser (WiFi connected and the Remote screen on): http://<ip>/files
  * asks for the 6-digit code shown on this screen (a new one every time Files
  * opens), then lists folders, downloads, uploads and deletes. The /files API
- * answers only while this screen is open; 5 wrong
+ * answers only while this screen is open and the device isn't locked; 5 wrong
  * codes refuse every request for 30 s.
  *
  * SD rules: the card shares the SPI bus with the display, so every piece of
@@ -206,6 +206,11 @@ static bool touchesBackups(const char* p) {
 // why p must not be deleted now, or nullptr
 static const char* delBlocked(const char* p) {
   if (!p[0] || strcmp(p, "/") == 0) return "The SD card itself can't be deleted";
+  if (g_ui && g_ui->trails.recording()) {
+    char live[FM_PATH];
+    snprintf(live, sizeof(live), TRK_DIR "/%s", g_ui->trails.recName());
+    if (sameOrUnder(live, p)) return "A trail is recording there - stop it first";
+  }
   return nullptr;
 }
 
@@ -749,6 +754,7 @@ static int authCheck(const char** why, bool hdr_only = false) {
     *why = "Open the Files app on the device first";
     return 403;
   }
+  if (g_ui->lockShowing()) { *why = "The device is locked - unlock it first"; return 423; }
   if (g->lock_until) {
     if ((int32_t)(millis() - g->lock_until) < 0) { *why = "Too many wrong codes - wait 30 seconds"; return 429; }
     g->lock_until = 0;
@@ -766,7 +772,7 @@ static int authCheck(const char** why, bool hdr_only = false) {
     return 401;
   }
   g->wrong = 0;
-  g_ui->hw.kickActivity();                       // in use: don't sleep under the browser
+  g_ui->hw.kickActivity();                       // in use: don't sleep (and lock) under the browser
   return 0;
 }
 

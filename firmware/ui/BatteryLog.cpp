@@ -1,4 +1,5 @@
 #include "BatteryLog.h"
+#include <esp_heap_caps.h>
 #include "../Battery.h"
 
 namespace {
@@ -12,7 +13,7 @@ uint8_t  m_on[MIN_N];                   // seconds the screen was on in that min
 int      m_head = 0, m_count = 0;
 float    m_drain = -1;                  // %/h, -1 = not known yet
 
-uint8_t  h_buf[BattLog::HIST_N];
+uint8_t* h_buf = nullptr;                // BattLog::HIST_N bytes, PSRAM, made on first use
 int      h_head = 0, h_count = 0;
 
 bool     started = false, was_chg = false;
@@ -41,6 +42,10 @@ void pushHist(bool chg) {
   int p = Battery::percent();
   uint8_t v = (p < 0 || p > 100) ? BattLog::HIST_UNKNOWN : (uint8_t)p;
   if (chg) v |= 0x80;
+  if (!h_buf) {
+    h_buf = (uint8_t*)heap_caps_calloc(BattLog::HIST_N, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!h_buf) return;                     // no history rather than no battery screen
+  }
   h_buf[h_head] = v;
   h_head = (h_head + 1) % BattLog::HIST_N;
   if (h_count < BattLog::HIST_N) h_count++;
@@ -118,6 +123,7 @@ int historyCount() { return h_count; }
 
 uint8_t historyAt(int i) {
   if (i < 0 || i >= h_count) return HIST_UNKNOWN;
+  if (!h_buf) return HIST_UNKNOWN;
   return h_buf[(h_head - 1 - i + HIST_N) % HIST_N];
 }
 

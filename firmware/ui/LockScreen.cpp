@@ -1,4 +1,5 @@
 #include "LockScreen.h"
+#include "BatteryLog.h"
 #include "../MyMesh.h"
 #include <helpers/TxtDataHelpers.h>
 #include <RTClib.h>
@@ -300,7 +301,11 @@ void LockScreen::drawFace() {
   int pct = ui.batteryPercent();
   if (ui.batteryCharging()) { strcpy(b, "charging"); bcol = C_YELLOW; }
   else if (pct >= 0) {
-    snprintf(b, sizeof(b), "%d%%", pct);
+    int h10 = BattLog::hoursLeftX10();
+    if (h10 >= 999)      snprintf(b, sizeof(b), "%d%%  99h+ left", pct);
+    else if (h10 >= 100) snprintf(b, sizeof(b), "%d%%  ~%dh left", pct, (h10 + 5) / 10);
+    else if (h10 >= 0)   snprintf(b, sizeof(b), "%d%%  ~%d.%dh left", pct, h10 / 10, h10 % 10);
+    else                 snprintf(b, sizeof(b), "%d%%", pct);
     if (pct <= 20) bcol = C_RED;
   }
   c.setTextColor(bcol);
@@ -320,8 +325,8 @@ void LockScreen::drawFace() {
     centered(c, 84, 2, C_FG_DIM, d);
   }
 
-  // unread count
-  int unread = ui.store.totalUnread();
+  // unread count (muted channels don't count, as on the status bar badge)
+  int unread = ui.unreadBadgeCount();
   char u[28];
   if (unread > 0) snprintf(u, sizeof(u), "%d unread message%s", unread, unread == 1 ? "" : "s");
   else strcpy(u, "No unread messages");
@@ -332,10 +337,11 @@ void LockScreen::drawFace() {
   DeckMsg* bm = nullptr;
   for (int t = 0; t < ui.store.numThreads(); t++) {
     DeckThread* th = ui.store.thread(t);
-    if (!th) continue;
+    if (!th || ui.threadMuted(th)) continue;   // muted channel: not shown here
     for (int i = (int)th->count - 1; i >= 0; i--) {
       DeckMsg* m = ui.store.msgAt(th, i);
       if (!m || (m->flags & MF_OUT)) continue;
+      if (ui.mutes.senderBlocked(m->sender)) continue;   // blocked: hidden everywhere
       if (!bm || m->ts > bm->ts) { bm = m; bt = th; }
       break;                               // newest incoming in this thread
     }

@@ -175,6 +175,8 @@ private:
   void action(int which);
   void rebuildFilter();
   int  filteredCount() const { return _fn; }
+  int  _built_n = -1;               // contact count when the list was last built
+  uint32_t _built_ms = 0;           // and when
   int  realIndex(int filtered_i) const;   // filtered row -> contact idx
 
   int _sel = 0;
