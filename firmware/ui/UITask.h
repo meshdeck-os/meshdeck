@@ -398,6 +398,7 @@ public:
   void startRemoteScreen();
   void stopRemoteScreen();
   bool remoteScreenOn() const { return _remote_on; }
+  static bool loadBluetoothOn();      // /bluetooth.cfg (read at boot by main.cpp too)
   const char* remoteScreenURL();
   // input injected by the web client (consumed in dispatchInput)
   volatile uint8_t _inj_key = 0;
@@ -416,7 +417,6 @@ public:
 private:
   void dispatchInput();
   bool quickSwipe(const TouchEvent& te);   // swipe down from the top edge -> Quick panel
-  bool loadBluetoothOn();
   void drawAll();
   void notifyPopupDraw();
   void checkDim();

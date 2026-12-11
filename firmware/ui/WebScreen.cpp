@@ -2,6 +2,7 @@
 #include "Theme.h"
 #include <WiFi.h>
 #include <WebServer.h>
+#include "../DeckBLE.h"
 
 /*
  * Remote screen: a tiny web server that mirrors the T-Deck's framebuffer to a
@@ -131,12 +132,17 @@ void UITask::startRemoteScreen() {
 
   _web->begin();
   _remote_on = true;
+  // Quick replies: WiFi modem sleep holds each reply until the router's next
+  // beacon (100-200 ms). It can only be turned off while the Bluetooth radio
+  // is idle (Bluetooth off since boot) - the ESP32 aborts otherwise.
+  if (DeckBLE::radioIdle()) WiFi.setSleep(false);
   snprintf(_remote_url, sizeof(_remote_url), "http://%s/", WiFi.localIP().toString().c_str());
   toast("Remote screen ON", C_GREEN);
 }
 
 void UITask::stopRemoteScreen() {
   if (_web) { _web->stop(); delete _web; _web = nullptr; }
+  WiFi.setSleep(true);                       // back to saving power
   _remote_url[0] = 0;
   if (_remote_on) toast("Remote screen off", C_YELLOW);
   _remote_on = false;

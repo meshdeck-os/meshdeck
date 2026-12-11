@@ -14,8 +14,8 @@
 
 DataStore store(SPIFFS, rtc_clock);
 
-#include <helpers/esp32/SerialBLEInterface.h>
-SerialBLEInterface serial_interface;
+#include "DeckBLE.h"
+DeckBLE serial_interface;           // Bluetooth link, started only when wanted
 
 #include "ui/UITask.h"
 #include "ui/GpsPower.h"
@@ -52,8 +52,12 @@ void setup() {
   the_mesh.begin(true);
 
   ui_task.bootStatus("starting bluetooth...");
-  serial_interface.begin(BLE_NAME_PREFIX, the_mesh.getNodePrefs()->node_name, the_mesh.getBLEPin());
+  // Bluetooth switched off in the Quick panel: leave its radio off until it
+  // is switched on again (lets WiFi skip modem sleep for the Remote screen)
+  serial_interface.begin(BLE_NAME_PREFIX, the_mesh.getNodePrefs()->node_name, the_mesh.getBLEPin(),
+                         UITask::loadBluetoothOn());
   the_mesh.startInterface(serial_interface);
+  serial_interface.endBoot();
 
   // Recover + cleanly (re)start I2C, then probe keyboard/touch, RIGHT BEFORE the
   // sensor scan - so the bus is healthy and the scan (and every later read) is
