@@ -866,7 +866,7 @@ public:
   bool nav(NavEvent e) override;
   bool touch(const TouchEvent& e) override;
   static constexpr int MAX_BK = 20;      // backups listed (the newest ones)
-  static constexpr int MAX_FILES = 6;    // files in one backup
+  static constexpr int MAX_FILES = 12;   // files in one backup
 private:
   enum Mode : uint8_t { ASK, DONE, LIST, DETAIL, CONFIRM1, CONFIRM2 };
   enum FileSt : uint8_t { FS_OK = 0, FS_MISSING, FS_SIZE, FS_CRC };

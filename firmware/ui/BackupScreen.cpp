@@ -47,7 +47,15 @@ static const BkItem ITEMS[] = {
   { "/channels2",         "channels2",        "channels",       true  },
   { "/meshdeck_set.bin",  "meshdeck_set.bin", "device settings", false },   // SETTINGS_FILE in UITask.cpp
   { WP_FILE,              "pins.csv",         "map pins",       false },
-  { "/identity/_main.id", "identity.id",      "identity",       false },   // DataStore's identity file
+  // small per-feature settings files (missing ones are skipped). /wifi.cfg is
+  // left out on purpose: it holds the WiFi password in plain text.
+  { "/mute.cfg",          "mute.cfg",         "mutes and blocks", false },
+  { "/lock.cfg",          "lock.cfg",         "lock screen",    false },
+  { "/sos.cfg",           "sos.cfg",          "SOS options",    false },
+  { "/dmretry.cfg",       "dmretry.cfg",      "DM retries",     false },
+  { "/bluetooth.cfg",     "bluetooth.cfg",    "Bluetooth on/off", false },
+  { "/coverage.cfg",      "coverage.cfg",     "coverage log",   false },
+  { "/identity/_main.id", "identity.id",      "identity",       false },   // DataStore's identity file (keep last)
 };
 static const int N_ITEMS = sizeof(ITEMS) / sizeof(ITEMS[0]);
 static const int ID_ITEM = N_ITEMS - 1;
@@ -588,8 +596,9 @@ void BackupScreen::draw() {
       c.print("Back up to SD card");
       y += 24;
       y += drawRichText(c, 10, y, W,
-          "Saves identity, contacts, channels, radio settings, MeshDeck settings "
-          "and map pins to a new folder in /meshdeck/backup/.", C_FG_DIM, 1) + 6;
+          "Saves identity, contacts, channels, radio settings, MeshDeck settings, "
+          "map pins, mutes/blocks, lock, SOS and other options to a new folder in "
+          "/meshdeck/backup/. Not the WiFi password.", C_FG_DIM, 1) + 6;
       y += drawRichText(c, 10, y, W,
           "This file contains your private key and channel keys. Anyone with the "
           "SD card can impersonate this node.", C_YELLOW, 1) + 6;
@@ -749,7 +758,7 @@ void BackupScreen::draw() {
                  "backup from %s (%s).", e.date, nm);
         y += drawRichText(c, 10, y, W, msg, C_FG, 1) + 6;
         drawRichText(c, 10, y, W,
-            "Its radio settings, MeshDeck settings and map pins are restored too.", C_FG_DIM, 1);
+            "Its radio settings, MeshDeck settings, map pins and options (mutes, lock, SOS...) are restored too.", C_FG_DIM, 1);
         drawButtons("Restore", C_RED);
       } else {
         y += drawRichText(c, 10, y, W,

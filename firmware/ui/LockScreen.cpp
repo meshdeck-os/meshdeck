@@ -371,13 +371,18 @@ void LockScreen::drawFace() {
     if (nl) *nl = 0;
     char shown[50];
     ellipsize(shown, sizeof(shown), line);
-    bool sos = strncmp(line, "SOS", 3) == 0;   // SOS alerts stand out
-    c.setTextColor(sos ? C_RED : C_FG);
+    // SOS alerts stand out: MeshDeck text or MECP in red, drills in orange
+    bool sos = strncmp(line, "SOS", 3) == 0 || strncmp(line, "MECP/", 5) == 0;
+    bool drill = strncmp(line, "DRILL", 5) == 0 || strncmp(line, "MECP/3/D", 8) == 0;
+    c.setTextColor(drill ? C_ORANGE : sos ? C_RED : C_FG);
     c.setCursor(16, y + 22);
     c.print(shown);
   }
 
-  if (ui.sosActive()) centered(c, 170, 1, C_RED, "Your SOS beacon is on");
+  if (ui.sosActive()) {
+    if (ui.sosDrill()) centered(c, 170, 1, C_ORANGE, "Your SOS drill beacon is on");
+    else centered(c, 170, 1, C_RED, "Your SOS beacon is on");
+  }
 
   // unlock hint with an up arrow
   const int ax = SCREEN_W / 2, ay = 190;

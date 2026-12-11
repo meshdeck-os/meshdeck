@@ -877,7 +877,7 @@ void ChatScreen::drawMsgInfo() {
   c.setTextSize(1);
   y += 20;
   if (m->ts > 1600000000UL) {               // clock was set when it arrived
-    uint32_t lt = m->ts + (int32_t)ui.set.tz_offset * 3600;
+    uint32_t lt = ui.toLocal(m->ts);
     char ago[16];
     ui.fmtAgo(ago, sizeof(ago), m->ts);
     snprintf(line, sizeof(line), "%s %02lu:%02lu  (%s)", out ? "Sent" : "Received",

@@ -2429,10 +2429,12 @@ bool UITask::lockNow() {
 }
 
 // The lock stays out of the way of the call screen (MESHDECK_BETA voice: an
-// accepted incoming call opens it) and first-boot setup. It is still there
-// when you leave them.
+// accepted incoming call opens it), the incoming SOS alert (someone needs
+// help: it must be seen, and Acknowledge / Silence must work without the PIN)
+// and first-boot setup. It is still there when you leave them.
 bool UITask::lockShowing() const {
-  return _lock && _lock->showing() && _cur != SCR_VOICE && _cur != SCR_ONBOARD;
+  return _lock && _lock->showing() && _cur != SCR_VOICE && _cur != SCR_SOSALERT &&
+         _cur != SCR_ONBOARD;
 }
 
 // Remap a letter key to the number/symbol printed on it (T-Deck legend), used
@@ -2464,10 +2466,11 @@ static uint8_t symMap(uint8_t k) {
 #define QUICK_PANEL_KEY  0x11
 #define QUICK_SWIPE_TOP  16
 
-// Screens the Quick panel must not open over: leaving the Voice screen hangs
-// up a call (MESHDECK_BETA).
+// Screens the Quick panel must not open over: leaving the incoming SOS alert
+// silences it (and would skip its input guard), and leaving the Voice screen
+// hangs up a call.
 static bool quickBlockedOn(ScreenId s) {
-  return s == SCR_VOICE;
+  return s == SCR_SOSALERT || s == SCR_VOICE;
 }
 
 bool UITask::quickSwipe(const TouchEvent& te) {
@@ -2583,7 +2586,7 @@ void UITask::dispatchInput() {
   }
 
   if (k && QUICK_PANEL_KEY && k == QUICK_PANEL_KEY) {
-    if (!quickBlockedOn(_cur)) {         // ignored during a call
+    if (!quickBlockedOn(_cur)) {         // ignored on the SOS alert / a call
       toggleQuickPanel();
       s = _screens[_cur];
       _dirty = true;
