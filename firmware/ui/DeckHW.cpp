@@ -5,7 +5,6 @@
 #include <esp_heap_caps.h>
 #include <driver/i2s.h>
 #include <SD.h>
-#include <Update.h>
 
 volatile int16_t DeckHW::_tb_x = 0;
 volatile int16_t DeckHW::_tb_y = 0;
@@ -571,35 +570,4 @@ bool DeckHW::sdBegin() {
 
 void DeckHW::sdEnd() {
   SD.end();
-}
-
-// ---------------- SD firmware update ----------------
-
-const char* DeckHW::updateFromSD() {
-  if (!sdBegin()) {
-    sdEnd();
-    return "No SD card found";
-  }
-  File f = SD.open("/firmware.bin");
-  if (!f) {
-    sdEnd();
-    return "firmware.bin not on card";
-  }
-  size_t sz = f.size();
-  if (!Update.begin(sz)) { f.close(); SD.end(); return "Not enough space"; }
-
-  uint8_t buf[4096];
-  size_t done = 0;
-  while (done < sz) {
-    int n = f.read(buf, sizeof(buf));
-    if (n <= 0) break;
-    Update.write(buf, n);
-    done += n;
-  }
-  f.close();
-  SD.end();
-  if (done == sz && Update.end(true)) {
-    ESP.restart();   // never returns
-  }
-  return "Update failed - try again";
 }

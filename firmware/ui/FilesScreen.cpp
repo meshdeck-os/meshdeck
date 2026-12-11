@@ -1110,8 +1110,6 @@ static void apiDel() {
 void filesWebRoutes(UITask& ui, WebServer& web) {
   g_ui = &ui;
   g_web = &web;
-  static const char* hdrs[] = { "X-Code", "Content-Type", "X-Path", "X-Off", "X-Total", "X-Over" };
-  web.collectHeaders(hdrs, 6);
   web.on("/files", HTTP_GET, []() { g_web->send_P(200, "text/html", FILES_PAGE); });
   web.on("/files/api/list", HTTP_GET, apiList);
   web.on("/files/api/get", HTTP_GET, apiGet);

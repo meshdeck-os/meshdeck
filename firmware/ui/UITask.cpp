@@ -356,6 +356,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   _screens[SCR_GPS]       = new GpsInfoScreen(*this);
   _screens[SCR_PINS]      = new PinsScreen(*this);
   _screens[SCR_FILES]     = new FilesScreen(*this);
+  _screens[SCR_UPDATE]    = new UpdateScreen(*this);
 
 
   termLog(C_TERM_SYS, "MeshDeck v%s on MeshCore %s", MESHDECK_VERSION, FIRMWARE_VERSION);
@@ -1907,6 +1908,8 @@ void UITask::loop() {
   if (_web) _web->handleClient();          // remote screen web server
   if (_cur == SCR_FILES)                   // SD file manager: time-sliced card work
     static_cast<FilesScreen*>(_screens[SCR_FILES])->poll();
+  if (_cur == SCR_UPDATE)                  // firmware update: SD slices, restart when done
+    static_cast<UpdateScreen*>(_screens[SCR_UPDATE])->poll();
 
   // noise floor sampling (4x/sec)
   if (millis() - _last_noise_sample > 250) {

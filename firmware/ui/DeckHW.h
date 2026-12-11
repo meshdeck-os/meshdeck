@@ -91,10 +91,6 @@ public:
   bool sdBegin();
   void sdEnd();
 
-  // -- SD firmware update --
-  // looks for /firmware.bin on the SD card and flashes it; only returns on failure
-  const char* updateFromSD();
-
 private:
   void recoverI2CBus();                     // unstick SDA, STOP, restart Wire
   void tbISRUpdate();
