@@ -344,6 +344,7 @@ public:
   // number/symbol entry layer (works regardless of the keyboard chip's alt key)
   void toggleSym() { _sym_shift = !_sym_shift; _dirty = true; }
   bool symShift() const { return _sym_shift; }
+  void drawSymBadge(int x, int y);   // "123" chip (21x12) while the layer is on
 
   // remote screen: mirror the display to a browser over WiFi and accept input
   void startRemoteScreen();

@@ -98,6 +98,9 @@ void HomeScreen::draw() {
     c.setCursor(SCREEN_W - 8 - bw - (int)strlen(sv) * 6, 8);
     c.print(sv);
   }
+  // Home has no status bar, so show the 123-layer chip under the battery
+  ui.drawSymBadge(SCREEN_W - 8 - 21, 20);
+
   int bars = ui.meshBars();
   for (int i = 0; i < 4; i++) {
     int bh = 3 + i * 3;
