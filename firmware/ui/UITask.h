@@ -19,6 +19,7 @@ class UITask;
 class WebServer;   // ESP32 web server (remote screen), included only in WebScreen.cpp
 class WiFiClientSecure;
 class HTTPClient;
+class LockScreen;   // lock screen overlay (LockScreen.h)
 
 enum ScreenId : uint8_t {
   SCR_HOME = 0, SCR_CHAT, SCR_CONTACTS, SCR_MAP, SCR_NEWMAPS, SCR_LASTHEARD, SCR_REPEATERS,
@@ -373,6 +374,12 @@ public:
   void fmtRouteHop(char* out, size_t sz, const uint8_t* hash, uint8_t hash_size);
   void drawStatusBar(const char* title);
 
+  // lock screen (roadmap #7): drawn over the current screen and given all input
+  // while it shows; see LockScreen.h. Settings uses lock() for its rows.
+  LockScreen* lock() { return _lock; }
+  bool lockNow();                      // Home '0': lock now; false if the lock is off
+  bool lockShowing() const;            // the lock is covering the current screen
+
   // number/symbol entry layer (works regardless of the keyboard chip's alt key)
   void toggleSym() { _sym_shift = !_sym_shift; _dirty = true; }
   bool symShift() const { return _sym_shift; }
@@ -404,6 +411,7 @@ private:
   void checkDim();
 
   Screen* _screens[SCR_COUNT];
+  LockScreen* _lock = nullptr;
   ScreenId _cur = SCR_HOME;
   ScreenId _stack[8];
   int _stack_len = 0;

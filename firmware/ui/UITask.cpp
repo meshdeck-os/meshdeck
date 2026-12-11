@@ -6,6 +6,7 @@
 #include "BatteryLog.h"
 #include "GpsPower.h"
 #include "TrafficLog.h"
+#include "LockScreen.h"
 #include <helpers/TxtDataHelpers.h>
 #include <helpers/AdvertDataHelpers.h>
 #include <helpers/ChannelDetails.h>
@@ -369,6 +370,8 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   _screens[SCR_TZ]        = new TimeZoneScreen(*this);
   _screens[SCR_BATTERY]   = new BatteryScreen(*this);
   _screens[SCR_TRAFFIC]   = new TrafficScreen(*this);
+  _lock = new LockScreen(*this);
+  _lock->load();
 
 
   termLog(C_TERM_SYS, "MeshDeck v%s on MeshCore %s", MESHDECK_VERSION, FIRMWARE_VERSION);
@@ -395,6 +398,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   _booted = true;
   _cur = set.configured ? SCR_HOME : SCR_ONBOARD;
   _screens[_cur]->enter();
+  if (_cur == SCR_HOME) _lock->lockNow();   // a restart must not get past the lock (no-op when off)
   drawAll();
   _dirty = true;
 
@@ -2192,6 +2196,10 @@ void UITask::loop() {
     }
 #endif
     if ((_cur == SCR_HOME || _cur == SCR_DIAG) && hw.isDisplayOn()) _dirty = true;
+    if (lockShowing()) {                 // lock clock + wrong-PIN countdown
+      _lock->tick1s();
+      if (hw.isDisplayOn()) _dirty = true;
+    }
 #ifdef MESHDECK_BETA
     {
       VoiceScreen* vs_in = static_cast<VoiceScreen*>(_screens[SCR_VOICE]);
@@ -2233,11 +2241,30 @@ void UITask::checkDim() {
     if (hw.isDisplayOn()) {
       uint8_t target = expired ? DIM : set.brightness;
       if (target != _dim_level) { hw.setBacklight(target); _dim_level = target; }
+      if (expired && _lock) _lock->onSleep();   // dimmed = asleep for the lock screen
     }
     return;
   }
 
-  if (hw.isDisplayOn() && expired) hw.displayOff();
+  if (hw.isDisplayOn() && expired) {
+    // Lock first and draw it into the frame buffer, so the screen that was
+    // showing never flashes up when the display wakes.
+    if (_lock) { _lock->onSleep(); if (lockShowing()) _lock->draw(); }
+    hw.displayOff();
+  }
+}
+
+bool UITask::lockNow() {
+  if (!_lock || !_lock->lockNow()) return false;
+  _dirty = true;
+  return true;
+}
+
+// The lock stays out of the way of the call screen (MESHDECK_BETA voice: an
+// accepted incoming call opens it) and first-boot setup. It is still there
+// when you leave them.
+bool UITask::lockShowing() const {
+  return _lock && _lock->showing() && _cur != SCR_VOICE && _cur != SCR_ONBOARD;
 }
 
 // Remap a letter key to the number/symbol printed on it (T-Deck legend), used
@@ -2347,6 +2374,17 @@ void UITask::dispatchInput() {
   }
 #endif
 
+  // Lock screen: takes every key, ball move and touch until unlocked. Comes
+  // after the incoming-call block above, so a ringing call can still be
+  // answered or declined while locked.
+  if (lockShowing()) {
+    if (k) _lock->key(k);
+    if (nv != NAV_NONE) _lock->nav(nv);
+    if (has_touch) _lock->touch(te);
+    if (k || nv != NAV_NONE || has_touch) _dirty = true;
+    return;
+  }
+
   if (k) {
     used = s->key(k);
     if (!used) {
@@ -2381,7 +2419,8 @@ void UITask::dispatchInput() {
 }
 
 void UITask::drawAll() {
-  _screens[_cur]->draw();
+  if (lockShowing()) _lock->draw();
+  else _screens[_cur]->draw();
 
   // toast popup overlays everything
   if (_toast_until && millis() < _toast_until && _toast[0]) {
