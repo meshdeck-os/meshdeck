@@ -220,6 +220,11 @@ bool DataStore::formatFileSystem() {
 }
 
 bool DataStore::loadMainIdentity(mesh::LocalIdentity &identity) {
+#if defined(ESP32)
+  // Restore from SD (Settings) swaps the identity in via "<name>.tmp"; finish
+  // that if a reset came between removing the old file and the rename.
+  recoverTmp(_fs, "/identity/_main.id");
+#endif
   return identity_store.load("_main", identity);
 }
 

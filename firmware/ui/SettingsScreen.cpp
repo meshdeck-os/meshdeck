@@ -13,7 +13,7 @@ enum SetItem : int {
   SI_GPS, SI_GPSINFO, SI_WIFISSID, SI_WIFIPASS, SI_WIFI, SI_LOCPOL, SI_MANLAT, SI_MANLON, SI_AUTOADD,
   SI_TELBASE, SI_TELLOC, SI_TELENV,
   SI_DMRETRY, SI_ROOMTRIES,
-  SI_ADVERT, SI_ADVERTF, SI_CLEARMSG, SI_CLEARCONTACTS, SI_DLMAP, SI_SDPREP, SI_SDMAPS, SI_SDUPDATE, SI_ABOUT,
+  SI_ADVERT, SI_ADVERTF, SI_CLEARMSG, SI_CLEARCONTACTS, SI_DLMAP, SI_SDPREP, SI_SDMAPS, SI_BACKUP, SI_RESTORE, SI_SDUPDATE, SI_ABOUT,
   SI_COUNT
 };
 
@@ -23,7 +23,7 @@ static const char* LABELS[SI_COUNT] = {
   "GPS module", "GPS info", "WiFi network (SSID)", "WiFi password", "WiFi connect", "Share location in advert", "Manual latitude", "Manual longitude", "Auto-add contacts",
   "Share battery with", "Share position with", "Share sensors with",
   "DM retries", "Room auto-login tries",
-  "Send advert (0-hop)", "Send advert (flood)", "Clear message history", "Delete all contacts", "Download maps (WiFi)", "Prepare SD (maps folder)", "Reload SD map packs", "Update firmware", "About"
+  "Send advert (0-hop)", "Send advert (flood)", "Clear message history", "Delete all contacts", "Download maps (WiFi)", "Prepare SD (maps folder)", "Reload SD map packs", "Back up to SD card", "Restore from SD card", "Update firmware", "About"
 };
 
 #define S_ROW_H 18
@@ -251,7 +251,7 @@ void SettingsScreen::draw() {
       case SI_DMRETRY: if (ui.dmRetries()) snprintf(v, sizeof(v), "%u", (unsigned)ui.dmRetries()); else strcpy(v, "off"); break;
       case SI_ROOMTRIES: snprintf(v, sizeof(v), "%d", ui.autoLoginMaxTries()); break;
       case SI_SDMAPS:  snprintf(v, sizeof(v), "%d loaded  >", ui.sdmaps.count()); break;
-      case SI_ADVERT: case SI_ADVERTF: case SI_SDUPDATE: strcpy(v, ">"); break;
+      case SI_ADVERT: case SI_ADVERTF: case SI_SDUPDATE: case SI_BACKUP: case SI_RESTORE: strcpy(v, ">"); break;
       case SI_ABOUT:   snprintf(v, sizeof(v), "v%s", MESHDECK_VERSION); break;
     }
 
@@ -586,6 +586,12 @@ void SettingsScreen::select() {
       break;
     case SI_SDMAPS:
       ui.reloadSDMaps();
+      break;
+    case SI_BACKUP:
+      ui.go(SCR_BACKUP);     // asks first: the backup holds the private key
+      break;
+    case SI_RESTORE:
+      ui.go(SCR_RESTORE);    // lists the backups; restoring asks twice
       break;
     case SI_SDUPDATE:
       ui.go(SCR_UPDATE);     // from a browser (WiFi) or the SD card
