@@ -7,6 +7,7 @@
 #include "GpsPower.h"
 #include "TrafficLog.h"
 #include "LockScreen.h"
+#include "CoverageLog.h"
 #include <helpers/TxtDataHelpers.h>
 #include <helpers/AdvertDataHelpers.h>
 #include <helpers/ChannelDetails.h>
@@ -339,6 +340,8 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
     _serial->disable();
     termLog(C_TERM_SYS, "bluetooth: off (turn on in the Quick panel)");
   }
+
+  CovLog::begin(*this);                // coverage log on/off (SPIFFS /coverage.cfg)
 
   // WiFi: reconnect to the saved network on boot (T-Deck Plus)
   loadWifi();
@@ -1558,6 +1561,10 @@ void UITask::onPacketRx(const mesh::Packet* pkt, int len, float rssi, uint32_t a
   if (_cur == SCR_TRAFFIC && hw.isDisplayOn()) _dirty = true;
 }
 
+void UITask::onRawRxBytes(float snr, float rssi, const uint8_t* raw, int len) {
+  CovLog::onRx(snr, rssi, raw, len);       // no-op unless the coverage log is on
+}
+
 void UITask::onTraceResult(uint32_t tag, uint8_t path_len, const uint8_t* path_hashes,
                            const uint8_t* path_snrs, uint8_t snr_count, float final_snr) {
   if (trace.tag != 0 && tag == trace.tag) {
@@ -2122,6 +2129,7 @@ void UITask::loop() {
   }
 
   store.loop();
+  CovLog::tick();                          // coverage log: write a batch to SD when due
   if (_web) _web->handleClient();          // remote screen web server
   if (_cur == SCR_FILES)                   // SD file manager: time-sliced card work
     static_cast<FilesScreen*>(_screens[SCR_FILES])->poll();

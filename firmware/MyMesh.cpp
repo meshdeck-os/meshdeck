@@ -289,6 +289,7 @@ uint8_t MyMesh::getExtraAckTransmitCount() const {
 
 void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
   if (_ui) _ui->onRawRx(snr, rssi, len);   // MeshDeck hook
+  if (_ui) _ui->onRawRxBytes(snr, rssi, raw, len);
   if (_serial->isConnected() && len + 3 <= MAX_FRAME_SIZE) {
     int i = 0;
     out_frame[i++] = PUSH_CODE_LOG_RX_DATA;
