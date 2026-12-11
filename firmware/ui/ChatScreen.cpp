@@ -300,6 +300,8 @@ static bool messageHasShare(const char* text) {
 
 // ---------------------------------------------------------------- delivery status
 
+#define DLV_SUB_H 11    // px of the delivery line under an outgoing bubble
+
 // The line under an outgoing bubble: a = the state, b = detail after it.
 // Returns false when the bubble gets no line: older delivered DMs keep just
 // the tick, and channel messages only show one when there is something to say.
@@ -373,6 +375,15 @@ static bool chanUnheard(UITask& ui, const DeckThread* t, const DeckMsg* m) {
   if (!t || !m || t->kind != TK_CHANNEL || !(m->flags & MF_OUT) || (m->flags & MF_VOICE)) return false;
   DTEntry* e = ui.delivery(m);
   return e && e->nhashes && !e->nechoes && millis() - e->sent_ms >= DT_LIVE_MS;
+}
+
+// px the delivery line adds under a bubble (0 = no line). draw() and
+// newestHeight() both use this, so the unread-jump maths match the drawing.
+static int deliverySubH(UITask& ui, const DeckThread* t, const DeckMsg* m, bool newest_out) {
+  if (!m || !(m->flags & MF_OUT)) return 0;
+  char a[32], b[24];
+  uint16_t ac, bc;
+  return deliveryLine(ui, t, m, newest_out, a, sizeof(a), ac, b, sizeof(b), bc) ? DLV_SUB_H : 0;
 }
 
 // newest outgoing message index in thread t, or -1. failed_only: a DM that
@@ -1372,11 +1383,13 @@ void ChatScreen::deleteCurrent() {
   _overlay = OV_NONE;
   if (_norder == 0) return;
   int idx = _order[_tab];
-  if (!ui.store.removeThread(idx)) return;
+  _trk = nullptr;                    // unread tracking pointed at the old tab layout
+  if (!ui.deleteChatThread(idx)) return;
   ui.store.sortByRecent(_order);
   _norder = ui.store.numThreads();
   if (_tab >= _norder) _tab = _norder ? _norder - 1 : 0;
   _scroll = 0;
+  beginThreadView();                 // start unread tracking on the tab now shown
   ui.toast("Chat deleted", C_YELLOW);
 }
 
@@ -1490,14 +1503,17 @@ int ChatScreen::newestHeight(DeckThread* t, int n) {
   if (n > t->count) n = t->count;
   GFXcanvas16& c = ui.cv();
   const int cs = chatTextSize(ui);
+  const int newest_out = newestOutIn(ui, t, false);
   int h = 0;
   for (int k = 0; k < n; k++) {
-    DeckMsg* m = ui.store.msgAt(t, t->count - 1 - k);
+    const int i = t->count - 1 - k;
+    DeckMsg* m = ui.store.msgAt(t, i);
     if (!m) continue;
     if (!(m->flags & MF_OUT) && ui.mutes.senderBlocked(m->sender)) continue;   // hidden (#6)
     BubbleLayout L;
     layoutBubble(c, m, cs, L);
-    h += L.bub_h + BUB_GAP;
+    // + the delivery line under our own bubbles, as draw() stacks it
+    h += L.bub_h + deliverySubH(ui, t, m, i == newest_out) + BUB_GAP;
   }
   return h;
 }
@@ -1707,7 +1723,7 @@ void ChatScreen::draw() {
       uint16_t st_ac, st_bc;
       const bool st = out && deliveryLine(ui, t, m, i == newest_out, st_a, sizeof(st_a), st_ac,
                                           st_b, sizeof(st_b), st_bc);
-      const int sub_h = st ? 11 : 0;
+      const int sub_h = st ? DLV_SUB_H : 0;
 
       const int by = y - sub_h - bub_h;
 

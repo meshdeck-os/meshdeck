@@ -51,6 +51,9 @@ public:
   bool noteEcho(const uint8_t* hash, uint8_t path_len, const uint8_t* path);
   // Something in thread t is still changing by the second (waiting DM, fresh send).
   bool live(const DeckThread* t);
+  // A chat tab is about to be removed from the store's packed array: drop its
+  // entries (their messages are freed) and move later tabs' pointers down one.
+  void threadRemoved(const DeckThread* gone, int num_threads_before);
 
 private:
   bool valid(DTEntry& e);
