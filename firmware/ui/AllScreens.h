@@ -332,6 +332,7 @@ public:
   void draw() override;
   bool key(uint8_t c) override;
   bool nav(NavEvent e) override;
+  bool touch(const TouchEvent& e) override;
 private:
   void adjust(int dir);
   void select();
@@ -351,6 +352,13 @@ private:
   static constexpr int FMAP_MAX = 48;  // SI_COUNT fits with headroom
   int  _fmap[FMAP_MAX];
   int  _fn = 0;
+
+  // Touch: a tap only acts on a row that an earlier tap highlighted, so a
+  // stray tap (or one after scrolling) never changes a setting.
+  bool _armed = false;       // highlighted row was picked by a tap
+  bool _touch_hint = false;  // last input was touch -> show touch hints
+  bool _dragged = false;     // this touch gesture scrolled the list
+  int  _drag_acc = 0;        // finger travel not yet turned into rows
 };
 
 // ---------------------------------------------------------------- QR viewer

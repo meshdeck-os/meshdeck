@@ -24,6 +24,10 @@ static const char* LABELS[SI_COUNT] = {
 #define S_FILT_H 18
 #define S_TOP (STATUS_H + 1 + S_FILT_H)
 #define S_VIS ((SCREEN_H - S_TOP - 14) / S_ROW_H)
+// value column on the right of each row (same width as the text edit box);
+// on a highlighted row, a tap on its left third steps down, right third up
+#define S_VAL_X (SCREEN_W - 130)
+#define S_VAL_THIRD ((SCREEN_W - S_VAL_X) / 3)
 
 // case-insensitive substring match (same idea as Contacts)
 static bool labelMatches(const char* name, const char* filt) {
@@ -75,12 +79,28 @@ void SettingsScreen::enter() {
   }
   _sel = 0;
   _top = 0;
+  _armed = false;
+  _touch_hint = false;
+  _dragged = false;
+  _drag_acc = 0;
   rebuildFilter();
 }
 
 static bool isTextItem(int i) {
   return i == SI_NAME || i == SI_FREQ || i == SI_MANLAT || i == SI_MANLON ||
          i == SI_WIFISSID || i == SI_WIFIPASS;
+}
+
+// rows whose value steps up/down with left/right (not plain on/off toggles)
+static bool isStepItem(int i) {
+  switch (i) {
+    case SI_SF: case SI_BW: case SI_CR: case SI_PATHMODE: case SI_POWER:
+    case SI_BRIGHT: case SI_KBLIGHT: case SI_TIMEOUT: case SI_TZ: case SI_VOL: case SI_TOUCHMAP:
+    case SI_TBSPEED: case SI_ADVINT: case SI_ADVMOVE: case SI_ROOMTRIES:
+      return true;
+    default:
+      return false;
+  }
 }
 
 void SettingsScreen::draw() {
@@ -196,8 +216,23 @@ void SettingsScreen::draw() {
         c.print("123");
       }
     } else {
+      int vx = SCREEN_W - 8 - strlen(v) * 6;
+      if (sel && isStepItem(i)) {
+        // "<" and ">" mark the tap zones; drawn only if they clear the label
+        // and the (shifted) value text
+        const int lx = S_VAL_X + 4, rx = SCREEN_W - 14;
+        int svx = rx - 6 - strlen(v) * 6;
+        if (8 + (int)strlen(LABELS[i]) * 6 + 4 <= lx && svx >= lx + 12) {
+          c.setTextColor(C_FG_DIM);
+          c.setCursor(lx, y + 4);
+          c.print("<");
+          c.setCursor(rx, y + 4);
+          c.print(">");
+          vx = svx;
+        }
+      }
       c.setTextColor(sel ? C_ACCENT : C_FG_FAINT);
-      c.setCursor(SCREEN_W - 8 - strlen(v) * 6, y + 4);
+      c.setCursor(vx, y + 4);
       c.print(v);
     }
   }
@@ -223,6 +258,11 @@ void SettingsScreen::draw() {
     c.print(dbg);
   }
   else if (item == SI_PATHMODE) c.print("L/R=change  must match your local mesh");
+  else if (_touch_hint) {
+    if (item >= 0 && isTextItem(item)) c.print("tap again=edit  drag=scroll");
+    else if (item >= 0 && isStepItem(item)) c.print("tap < or > to change  drag=scroll");
+    else c.print("tap again=select  drag=scroll");
+  }
   else if (item >= 0 && isTextItem(item)) c.print("type=filter  enter=edit");
   else c.print("type=filter  L/R=change  enter=action");
 }
@@ -480,6 +520,7 @@ void SettingsScreen::applyEdit() {
 }
 
 bool SettingsScreen::key(uint8_t k) {
+  _touch_hint = false;
   if (_editing) {
     if (k == 0x0D) { applyEdit(); return true; }
     if (k == 0x08 || k == 0x7F) {   // backspace OR delete (T-Deck sends 0x7F)
@@ -499,6 +540,7 @@ bool SettingsScreen::key(uint8_t k) {
     if (_flen > 0) {
       _filter[--_flen] = 0;
       rebuildFilter();
+      _armed = false;
       return true;
     }
     return false;  // empty filter -> back
@@ -508,6 +550,7 @@ bool SettingsScreen::key(uint8_t k) {
       _flen = 0;
       _filter[0] = 0;
       rebuildFilter();
+      _armed = false;
       return true;
     }
     return false;
@@ -517,12 +560,14 @@ bool SettingsScreen::key(uint8_t k) {
     _filter[_flen++] = (char)k;
     _filter[_flen] = 0;
     rebuildFilter();
+    _armed = false;
     return true;
   }
   return false;
 }
 
 bool SettingsScreen::nav(NavEvent e) {
+  _touch_hint = false;
   if (_editing) {
     if (e == NAV_SELECT) { applyEdit(); return true; }
     if (e == NAV_BACK) { _editing = false; return true; }
@@ -534,8 +579,8 @@ bool SettingsScreen::nav(NavEvent e) {
   }
   rebuildFilter();
   switch (e) {
-    case NAV_UP:    if (_sel > 0) _sel--; return true;
-    case NAV_DOWN:  if (_sel < _fn - 1) _sel++; return true;
+    case NAV_UP:    if (_sel > 0) _sel--; _armed = false; return true;
+    case NAV_DOWN:  if (_sel < _fn - 1) _sel++; _armed = false; return true;
     case NAV_LEFT:  adjust(-1); return true;
     case NAV_RIGHT: adjust(1); return true;
     case NAV_SELECT: select(); return true;
@@ -544,9 +589,67 @@ bool SettingsScreen::nav(NavEvent e) {
         _flen = 0;
         _filter[0] = 0;
         rebuildFilter();
+        _armed = false;
         return true;
       }
       return false;
     default: return false;
   }
+}
+
+// Touch: drag up/down scrolls; a tap highlights a row and a second tap on the
+// highlighted row acts on it (same as Enter). On a highlighted row that steps
+// a value, the left/right third of the value column steps down/up instead.
+bool SettingsScreen::touch(const TouchEvent& e) {
+  if (_editing) return true;          // keep the row being edited selected
+  _touch_hint = true;
+  rebuildFilter();
+
+  if (e.kind == TouchEvent::DRAG) {
+    _dragged = true;
+    _armed = false;                   // the highlight may move under the finger
+    int maxTop = _fn - S_VIS;
+    if (maxTop < 0) maxTop = 0;
+    if (_top > maxTop) _top = maxTop;
+    _drag_acc += e.dy;
+    // finger up (dy < 0) shows rows further down the list
+    while (_drag_acc <= -S_ROW_H && _top < maxTop) { _top++; _drag_acc += S_ROW_H; }
+    while (_drag_acc >= S_ROW_H && _top > 0)       { _top--; _drag_acc -= S_ROW_H; }
+    // keep the highlight on screen, or draw() would scroll back to it
+    if (_sel < _top) _sel = _top;
+    if (_sel > _top + S_VIS - 1) _sel = _top + S_VIS - 1;
+    if (_sel > _fn - 1) _sel = _fn > 0 ? _fn - 1 : 0;
+    return true;
+  }
+  if (e.kind == TouchEvent::RELEASE) {
+    _dragged = false;
+    _drag_acc = 0;
+    return false;                     // let a right swipe still go back
+  }
+  if (e.kind != TouchEvent::TAP) return true;   // LONG / PINCH: nothing
+
+  if (_dragged) {                     // a short drag can still end as a TAP
+    _dragged = false;
+    _drag_acc = 0;
+    return true;
+  }
+  _drag_acc = 0;
+
+  // status bar, filter bar, hint bar and empty space below the list: nothing
+  if (e.y < S_TOP || e.y >= S_TOP + S_VIS * S_ROW_H) return true;
+  int fi = _top + (e.y - S_TOP) / S_ROW_H;
+  if (fi < 0 || fi >= _fn) return true;
+
+  if (fi != _sel || !_armed) {        // first tap: highlight only
+    _sel = fi;
+    _armed = true;
+    return true;
+  }
+  int item = realItem();
+  if (item >= 0 && isStepItem(item) && e.x >= S_VAL_X) {
+    if (e.x < S_VAL_X + S_VAL_THIRD)           { adjust(-1); return true; }
+    if (e.x >= SCREEN_W - S_VAL_THIRD)         { adjust(1);  return true; }
+  }
+  select();
+  return true;
 }
