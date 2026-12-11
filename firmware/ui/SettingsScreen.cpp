@@ -13,7 +13,7 @@ enum SetItem : int {
 };
 
 static const char* LABELS[SI_COUNT] = {
-  "Node name", "Frequency (MHz)", "Spreading factor", "Bandwidth (kHz)", "Coding rate", "Path mode (bytes/hop)", "TX power (dBm)", "Radio preset setup",
+  "Node name", "Frequency (MHz)", "Spreading factor", "Bandwidth (kHz)", "Coding rate", "Path mode", "TX power (dBm)", "Radio preset setup",
   "Brightness", "Keyboard light", "Screen timeout (s)", "Time zone (UTC+)", "Always-on clock", "Sounds", "Volume", "Flip display", "Touch mapping", "Trackball speed", "Auto-advert (min)", "Advert on move (m)", "SOS beacon", "Power saver", "Large chat text",
   "GPS module", "GPS info", "WiFi network (SSID)", "WiFi password", "WiFi connect", "Share location in advert", "Manual latitude", "Manual longitude", "Auto-add contacts",
   "Room auto-login tries",
@@ -140,7 +140,12 @@ void SettingsScreen::draw() {
       case SI_SF:      snprintf(v, sizeof(v), "%d", p->sf); break;
       case SI_BW:      snprintf(v, sizeof(v), "%s", StrHelper::ftoa(p->bw)); break;
       case SI_CR:      snprintf(v, sizeof(v), "%d", p->cr); break;
-      case SI_PATHMODE: snprintf(v, sizeof(v), "%d", p->path_hash_mode + 1); break;
+      case SI_PATHMODE: {
+        // the bytes of each repeater's ID kept in a message's path (path_hash_mode 0..2)
+        static const char* const PM[] = { "1 byte/hop (default)", "2 bytes/hop", "3 bytes/hop" };
+        strcpy(v, PM[p->path_hash_mode <= 2 ? p->path_hash_mode : 0]);
+        break;
+      }
       case SI_POWER:   snprintf(v, sizeof(v), "%d", p->tx_power_dbm); break;
       case SI_BRIGHT:  snprintf(v, sizeof(v), "%d%%", (ui.set.brightness * 10 + 127) / 255 * 10); break;
       case SI_KBLIGHT: if (ui.set.kb_light) snprintf(v, sizeof(v), "%d%%", ui.set.kb_light * 25); else strcpy(v, "off"); break;
@@ -217,6 +222,7 @@ void SettingsScreen::draw() {
              ui.hw.hasKeyboard() ? "Y" : "N", touch ? "Y" : "N");
     c.print(dbg);
   }
+  else if (item == SI_PATHMODE) c.print("L/R=change  must match your local mesh");
   else if (item >= 0 && isTextItem(item)) c.print("type=filter  enter=edit");
   else c.print("type=filter  L/R=change  enter=action");
 }
