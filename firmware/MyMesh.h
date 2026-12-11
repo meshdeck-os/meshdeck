@@ -227,8 +227,11 @@ public:
   void applyGpsPrefs() {
     sensors.setSettingValue("gps", _prefs.gps_enabled ? "1" : "0");
     if (_prefs.gps_interval > 0) {
+      // Power-save mode (interval >= GPS_CYCLE_MIN_SECS): the UI wakes and
+      // sleeps the module itself, so read it promptly while it is awake.
+      uint32_t iv = _prefs.gps_interval >= GPS_CYCLE_MIN_SECS ? 5 : _prefs.gps_interval;
       char interval_str[12];  // Max: 24 hours = 86400 seconds (5 digits + null)
-      sprintf(interval_str, "%u", _prefs.gps_interval);
+      sprintf(interval_str, "%u", iv);
       sensors.setSettingValue("gps_interval", interval_str);
     }
   }

@@ -2302,6 +2302,7 @@ void MyMesh::handleCmdFrame(size_t len) {
         } else if (strcmp(sp, "gps_interval") == 0) {
           uint32_t interval_seconds = atoi(np);
           _prefs.gps_interval = constrain(interval_seconds, 0, 86400);
+          applyGpsPrefs();   // power-save intervals are not passed on as-is
           savePrefs();
         }
         #endif

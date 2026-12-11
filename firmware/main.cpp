@@ -18,6 +18,7 @@ DataStore store(SPIFFS, rtc_clock);
 SerialBLEInterface serial_interface;
 
 #include "ui/UITask.h"
+#include "ui/GpsPower.h"
 UITask ui_task(&board, &serial_interface);
 
 StdRNG fast_rng;
@@ -60,6 +61,9 @@ void setup() {
   ui_task.hw.initI2CDevices();
 
   ui_task.bootStatus("starting sensors...");
+#if ENV_INCLUDE_GPS == 1
+  gpsWakeAtBoot();
+#endif
   sensors.begin();
 
 #if ENV_INCLUDE_GPS == 1

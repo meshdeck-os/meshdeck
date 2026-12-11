@@ -8,6 +8,10 @@
 #define ADVERT_LOC_NONE       0
 #define ADVERT_LOC_SHARE      1
 
+// gps_interval at or above this (seconds) means power-save mode: the GPS is
+// woken once per interval for a fix and then put to sleep (ui/GpsPower.cpp).
+#define GPS_CYCLE_MIN_SECS    300
+
 struct NodePrefs {  // persisted to file
   float airtime_factor;
   char node_name[32];
