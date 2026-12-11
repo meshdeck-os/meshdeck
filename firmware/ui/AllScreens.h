@@ -83,13 +83,13 @@ private:
   char    _add_name[32] = {0};
 
   // Long-press UI
-  enum Overlay : uint8_t { OV_NONE = 0, OV_ACTIONS, OV_PICK_CONTACT, OV_MSG_INFO };
+  enum Overlay : uint8_t { OV_NONE = 0, OV_ACTIONS, OV_PICK_CONTACT, OV_MSG_INFO, OV_DELETE };
   Overlay _overlay = OV_NONE;
   int _act_sel = 0;               // actions menu selection
   int _nactions = 0;              // active action count (channel-dependent)
   // actions menu as an ID list (order can shift with context, so dispatch by ID)
-  enum ChatAct : uint8_t { CA_NEW_MSG, CA_SHARE_CONTACT, CA_QUICK, CA_SHARE_CHANNEL, CA_JUMP, CA_CLEAR, CA_INFO };
-  static const int CA_MAX = 7;
+  enum ChatAct : uint8_t { CA_NEW_MSG, CA_SHARE_CONTACT, CA_QUICK, CA_SHARE_CHANNEL, CA_JUMP, CA_CLEAR, CA_INFO, CA_DELETE };
+  static const int CA_MAX = 8;
   uint8_t _act_ids[CA_MAX];
   int buildActionList(const char* labels[CA_MAX]);
 
@@ -103,6 +103,8 @@ private:
   bool infoHeard(ContactInfo& out);     // not a contact, but their advert was heard: can be saved
   void infoTrace();
   void infoSave();
+  void drawDeleteConfirm();
+  void deleteCurrent();
   bool _pick_new_msg = false;     // contact picker mode: true = open DM, false = share
   bool openDMAt(int picker_i);    // open/create a DM thread for the picked contact (#6)
   void pickerChoose(int picker_i);

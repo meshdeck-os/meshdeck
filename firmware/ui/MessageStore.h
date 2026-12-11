@@ -79,6 +79,7 @@ public:
   void markTimedOut();                              // newest un-acked outgoing -> failed
   void markRead(DeckThread* t);
   void clearAll();                                  // wipe all message history (#11)
+  bool removeThread(int i);                         // delete one chat tab and its messages
   int  totalUnread() const;
   void sortByRecent(int* order) const;              // fills order[numThreads()]
 

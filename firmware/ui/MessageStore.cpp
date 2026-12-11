@@ -193,6 +193,25 @@ void MessageStore::clearAll() {
   persistNow();             // writes an empty store to /meshdeck_msgs.bin
 }
 
+// Delete one chat tab: free its messages (and any voice clips), close the gap
+// so the tabs stay packed, and save. The contact or channel itself is kept;
+// a new message from it simply opens a fresh tab.
+bool MessageStore::removeThread(int i) {
+  if (i < 0 || i >= _num) return false;
+  DeckThread& t = _threads[i];
+  if (t.msgs) {
+    for (int j = 0; j < MD_THREAD_MSGS; j++)
+      if (t.msgs[j].voice_data) heap_caps_free(t.msgs[j].voice_data);
+    heap_caps_free(t.msgs);
+  }
+  if (t.routes) free(t.routes);
+  for (int j = i; j < _num - 1; j++) _threads[j] = _threads[j + 1];
+  _num--;
+  memset(&_threads[_num], 0, sizeof(DeckThread));
+  persistNow();
+  return true;
+}
+
 int MessageStore::totalUnread() const {
   int n = 0;
   for (int i = 0; i < _num; i++) n += _threads[i].unread;
