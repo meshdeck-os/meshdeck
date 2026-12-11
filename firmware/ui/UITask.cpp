@@ -5,6 +5,7 @@
 #include "TimeZones.h"
 #include "BatteryLog.h"
 #include "GpsPower.h"
+#include "TrafficLog.h"
 #include <helpers/TxtDataHelpers.h>
 #include <helpers/AdvertDataHelpers.h>
 #include <helpers/ChannelDetails.h>
@@ -367,6 +368,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   _screens[SCR_TRAILS]    = new TrailsScreen(*this);
   _screens[SCR_TZ]        = new TimeZoneScreen(*this);
   _screens[SCR_BATTERY]   = new BatteryScreen(*this);
+  _screens[SCR_TRAFFIC]   = new TrafficScreen(*this);
 
 
   termLog(C_TERM_SYS, "MeshDeck v%s on MeshCore %s", MESHDECK_VERSION, FIRMWARE_VERSION);
@@ -1453,6 +1455,11 @@ void UITask::chanSample(int noise_dbm) {
     b.nsum += noise_dbm;
     b.ncnt++;
   }
+}
+
+void UITask::onPacketRx(const mesh::Packet* pkt, int len, float rssi, uint32_t air_ms) {
+  g_traffic.add(*this, pkt, len, rssi, air_ms);
+  if (_cur == SCR_TRAFFIC && hw.isDisplayOn()) _dirty = true;
 }
 
 void UITask::onTraceResult(uint32_t tag, uint8_t path_len, const uint8_t* path_hashes,

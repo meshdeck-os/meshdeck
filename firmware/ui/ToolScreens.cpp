@@ -179,6 +179,7 @@ bool LastHeardScreen::touch(const TouchEvent& e) {
 //   80s  live noise floor trace (4 samples/sec), as before
 //   10m  per-minute channel activity for the last 10 minutes
 //   1h   the same for the last hour
+// Enter, a trackball click or a tap on the "Traffic" chip opens the Traffic log.
 // Channel activity comes from UITask's per-minute buckets: estimated airtime
 // of every packet we received, our own measured transmit time, packet count
 // and the average noise floor.
@@ -190,6 +191,10 @@ bool LastHeardScreen::touch(const TouchEvent& e) {
 #define NZ_TAB_GAP 6
 
 static const char* const NZ_TABS[3] = { "80s", "10m", "1h" };
+// "Traffic" chip right of the tabs (tap: open the Traffic log; Enter / click
+// do the same on every view)
+#define NZ_LOG_X   (NZ_TAB_X + 3 * (NZ_TAB_W + NZ_TAB_GAP))
+#define NZ_LOG_W   50
 
 void NoiseScreen::draw() {
   GFXcanvas16& c = ui.cv();
@@ -210,6 +215,10 @@ void NoiseScreen::draw() {
     c.setCursor(x + (NZ_TAB_W - tw) / 2, NZ_TAB_Y + 3);
     c.print(NZ_TABS[i]);
   }
+  c.drawRoundRect(NZ_LOG_X, NZ_TAB_Y, NZ_LOG_W, NZ_TAB_H, 5, C_ACCENT);
+  c.setTextColor(C_ACCENT);
+  c.setCursor(NZ_LOG_X + (NZ_LOG_W - 7 * 6) / 2, NZ_TAB_Y + 3);
+  c.print("Traffic");
 
   if (_view == 0) drawLive();
   else drawStats(_view == 1 ? 10 : 60);
@@ -276,7 +285,10 @@ void NoiseScreen::drawLive() {
 
   c.setTextColor(C_FG_FAINT);
   c.setCursor(8, GY + GH + 38);
-  c.print("80 s, 4 samples/s.  Left/right: 10m, 1h");
+  c.print("80 s, 4/s. Left/right: 10m, 1h");
+  c.setTextColor(C_ACCENT);
+  c.setCursor(SCREEN_W - 8 - 18 * 6, GY + GH + 38);
+  c.print("Enter: traffic log");
 }
 
 // one stat cell: dim label on top, value below
@@ -472,6 +484,7 @@ void NoiseScreen::drawStats(int minutes) {
 }
 
 bool NoiseScreen::key(uint8_t k) {
+  if (k == 0x0D) { ui.go(SCR_TRAFFIC); return true; }   // Enter: Traffic log
   if (k >= '1' && k <= '3') {
     _view = k - '1';
     return true;
@@ -480,6 +493,7 @@ bool NoiseScreen::key(uint8_t k) {
 }
 
 bool NoiseScreen::nav(NavEvent e) {
+  if (e == NAV_SELECT) { ui.go(SCR_TRAFFIC); return true; }   // click: Traffic log
   // clamp instead of wrapping so an over-eager trackball cannot skip around
   if (e == NAV_LEFT)  { if (_view > 0) _view--; return true; }
   if (e == NAV_RIGHT) { if (_view < 2) _view++; return true; }
@@ -493,6 +507,8 @@ bool NoiseScreen::touch(const TouchEvent& e) {
       int x = NZ_TAB_X + i * (NZ_TAB_W + NZ_TAB_GAP);
       if (e.x >= x && e.x < x + NZ_TAB_W) { _view = i; return true; }
     }
+    // "Traffic" chip right of the tabs: open the Traffic log
+    if (e.x >= NZ_LOG_X - 3 && e.x < NZ_LOG_X + NZ_LOG_W + 3) { ui.go(SCR_TRAFFIC); return true; }
   }
   if (e.y < STATUS_H) return false;
   _view = (_view + 1) % 3;   // tap elsewhere: next window
