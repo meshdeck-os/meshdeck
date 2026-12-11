@@ -19,6 +19,11 @@ static const char* CANNED[] = {
 };
 #define N_CANNED 8
 
+// One clipboard for all chats: Message info > c copies, Quick messages > Paste
+// puts it back in the message box (to resend a message nobody repeated, or to
+// pass a message on to another chat).
+static char g_clip[MD_TEXT_LEN];
+
 // MeshCore apps share contacts in chat as:
 //   <publickeyhex:type:Name>
 // or with spaces: <hex... :1:NOBBY-KM7GYW>
@@ -362,15 +367,29 @@ static bool deliveryLine(UITask& ui, const DeckThread* t, const DeckMsg* m, bool
   return true;
 }
 
-int ChatScreen::newestOut(bool failed_only) {
-  DeckThread* t = cur();
+// our channel message that no repeater was heard repeating (after the
+// listening window); false when it wasn't tracked (sent before a restart)
+static bool chanUnheard(UITask& ui, const DeckThread* t, const DeckMsg* m) {
+  if (!t || !m || t->kind != TK_CHANNEL || !(m->flags & MF_OUT) || (m->flags & MF_VOICE)) return false;
+  DTEntry* e = ui.delivery(m);
+  return e && e->nhashes && !e->nechoes && millis() - e->sent_ms >= DT_LIVE_MS;
+}
+
+// newest outgoing message index in thread t, or -1. failed_only: a DM that
+// was Not delivered, or a channel message no repeater was heard repeating.
+static int newestOutIn(UITask& ui, DeckThread* t, bool failed_only) {
   for (int i = t ? t->count - 1 : -1; i >= 0; i--) {
     DeckMsg* m = ui.store.msgAt(t, i);
     if (!m || !(m->flags & MF_OUT)) continue;
     if (!failed_only) return i;
+    if (t->kind == TK_CHANNEL) { if (chanUnheard(ui, t, m)) return i; continue; }
     if ((m->flags & MF_FAILED) && !(m->flags & MF_VOICE)) return i;
   }
   return -1;
+}
+
+int ChatScreen::newestOut(bool failed_only) {
+  return newestOutIn(ui, cur(), failed_only);
 }
 
 void ChatScreen::tick1s() {
@@ -459,8 +478,9 @@ int ChatScreen::buildActionList(const char* labels[CA_MAX]) {
   labels[n] = "Jump to latest";    _act_ids[n++] = CA_JUMP;
   labels[n] = "Message info";      _act_ids[n++] = CA_INFO;    // newest received message
   if (newestOut(false) >= 0) { labels[n] = "Sent message info"; _act_ids[n++] = CA_SENT_INFO; }
-  if (t && t->kind == TK_CONTACT && newestOut(true) >= 0) {
-    labels[n] = "Resend failed message"; _act_ids[n++] = CA_RESEND;
+  if (t && newestOut(true) >= 0) {
+    labels[n] = t->kind == TK_CHANNEL ? "Resend unheard message" : "Resend failed message";
+    _act_ids[n++] = CA_RESEND;
   }
   if (_clen > 0) { labels[n] = "Clear typed text"; _act_ids[n++] = CA_CLEAR; }
   if (t) { labels[n] = "Delete this chat..."; _act_ids[n++] = CA_DELETE; }
@@ -504,7 +524,16 @@ void ChatScreen::runAction(int which) {
       int idx = newestOut(true);
       DeckThread* t = cur();
       _overlay = OV_NONE;
-      if (idx >= 0 && ui.resendDM(t, ui.store.msgAt(t, idx))) {
+      if (idx < 0 || !t) return;
+      bool ok;
+      if (t->kind == TK_CHANNEL) {
+        char txt[MD_TEXT_LEN];               // copy: the send adds a message to the ring
+        StrHelper::strncpy(txt, ui.store.msgAt(t, idx)->text, sizeof(txt));
+        ok = ui.sendChannel(t->channel_idx, txt);
+      } else {
+        ok = ui.resendDM(t, ui.store.msgAt(t, idx));
+      }
+      if (ok) {
         ui.toast("Resending", C_ACCENT);
         _scroll = 0;
       }
@@ -761,6 +790,7 @@ void ChatScreen::infoTrace() {
 bool ChatScreen::infoCanResend() {
   DeckThread* t = cur();
   DeckMsg* m = t ? ui.store.msgAt(t, _info_idx) : nullptr;
+  if (m && chanUnheard(ui, t, m)) return true;
   return m && t->kind == TK_CONTACT && (m->flags & MF_OUT) && (m->flags & MF_FAILED) &&
          !(m->flags & MF_VOICE);
 }
@@ -768,7 +798,52 @@ bool ChatScreen::infoCanResend() {
 void ChatScreen::infoResend() {
   if (!infoCanResend()) return;
   DeckThread* t = cur();
+  if (t->kind == TK_CHANNEL) {              // a new copy at the bottom of the chat
+    char txt[MD_TEXT_LEN];
+    StrHelper::strncpy(txt, ui.store.msgAt(t, _info_idx)->text, sizeof(txt));
+    if (ui.sendChannel(t->channel_idx, txt)) {
+      ui.toast("Resending", C_ACCENT);
+      _overlay = OV_NONE;
+      _scroll = 0;
+    }
+    return;
+  }
   if (ui.resendDM(t, ui.store.msgAt(t, _info_idx))) ui.toast("Resending", C_ACCENT);
+}
+
+void ChatScreen::infoCopy() {
+  DeckThread* t = cur();
+  DeckMsg* m = t ? ui.store.msgAt(t, _info_idx) : nullptr;
+  if (!m || (m->flags & MF_VOICE) || !m->text[0]) { ui.toast("Nothing to copy", C_YELLOW); return; }
+  StrHelper::strncpy(g_clip, m->text, sizeof(g_clip));
+  ui.toast("Copied: Quick messages > Paste", C_GREEN);
+}
+
+void ChatScreen::infoStep(int dir) {
+  DeckThread* t = cur();
+  if (!t) return;
+  const int i = _info_idx + dir;
+  if (i < 0 || i >= (int)t->count || !ui.store.msgAt(t, i)) return;
+  _info_idx = i;
+}
+
+int ChatScreen::cannedRows() { return N_CANNED + (g_clip[0] ? 1 : 0); }
+
+// a row of the Quick messages list: the Paste row (when something was copied)
+// fills the message box to check or edit first; the others send right away
+void ChatScreen::pickCanned(int row) {
+  if (g_clip[0]) {
+    if (row == 0) {
+      _canned = -1;
+      const int room = (int)sizeof(_compose) - 1 - _clen;
+      int n = (int)strlen(g_clip);
+      if (n > room) n = room;
+      if (n > 0) { memcpy(_compose + _clen, g_clip, n); _clen += n; _compose[_clen] = 0; }
+      return;
+    }
+    row--;
+  }
+  sendCanned(row);
 }
 
 void ChatScreen::drawMsgInfo() {
@@ -997,7 +1072,7 @@ void ChatScreen::drawMsgInfo() {
   }
   c.setTextColor(C_FG_FAINT);
   c.setCursor(8, SCREEN_H - 11);
-  c.print("tap or back = close");
+  c.print("up/down=other msgs  c=copy  back=close");
 }
 
 void ChatScreen::drawContactPicker() {
@@ -1538,23 +1613,34 @@ void ChatScreen::draw() {
     // Quick messages as exclusive screen too
     c.fillScreen(C_BG);
     ui.drawStatusBar("Quick messages");
-    const int mw = 200, rh = 20, mh = N_CANNED * rh + 20;
+    const int rows = cannedRows();
+    const int off = rows - N_CANNED;          // 1 when the Paste row is on top
+    const int rh = rows > N_CANNED ? 18 : 20;
+    const int mw = 200, mh = rows * rh + 20;
     const int mx = (SCREEN_W - mw) / 2;
-    const int my = STATUS_H + 24;
+    const int my = rows > N_CANNED ? STATUS_H + 6 : STATUS_H + 24;
     c.fillRoundRect(mx, my, mw, mh, 8, C_BG_RAISED);
     c.drawRoundRect(mx, my, mw, mh, 8, C_ACCENT);
     c.setTextSize(1);
-    for (int i = 0; i < N_CANNED; i++) {
+    for (int i = 0; i < rows; i++) {
       const int ry = my + 8 + i * rh;
       const bool s = (i == _canned);
       if (s) c.fillRoundRect(mx + 4, ry - 1, mw - 8, rh - 2, 4, C_ACCENT_DK);
-      c.setTextColor(s ? C_FG : C_FG_DIM);
-      c.setCursor(mx + 12, ry + 4);
-      c.print(CANNED[i]);
+      c.setCursor(mx + 12, ry + (rh - 8) / 2);
+      if (i < off) {
+        char p[(200 - 24) / 6 + 1], tmp[MD_TEXT_LEN + 8];
+        snprintf(tmp, sizeof(tmp), "Paste: %s", g_clip);
+        ellipsize(p, sizeof(p), tmp);
+        c.setTextColor(s ? C_FG : C_GREEN);
+        c.print(p);
+      } else {
+        c.setTextColor(s ? C_FG : C_FG_DIM);
+        c.print(CANNED[i - off]);
+      }
     }
     c.setTextColor(C_FG_FAINT);
     c.setCursor(8, SCREEN_H - 12);
-    c.print("enter=send  back=close");
+    c.print(off ? "enter=send (Paste: to box)  v=paste  back" : "enter=send  back=close");
     return;
   }
   if (_add_dlg != SHARE_NONE) {
@@ -1937,6 +2023,7 @@ bool ChatScreen::key(uint8_t k) {
     if (k == 't' || k == 'T') { infoTrace(); return true; }
     if (k == 's' || k == 'S') { infoSave(); return true; }
     if (k == 'r' || k == 'R') { infoResend(); return true; }
+    if (k == 'c' || k == 'C') { infoCopy(); return true; }
     if (k == 0x0D || k == 0x1B || k == 0x08 || k == 0x7F || k == '`') _overlay = OV_NONE;
     return true;                            // the typed line underneath stays untouched
   }
@@ -1964,7 +2051,8 @@ bool ChatScreen::key(uint8_t k) {
   // canned quick-message picker open: digits pick, backspace/esc close
   if (_canned >= 0) {
     if (k >= '1' && k <= '0' + N_CANNED) { sendCanned(k - '1'); return true; }
-    if (k == 0x0D) { sendCanned(_canned); return true; }
+    if (k == 0x0D) { pickCanned(_canned); return true; }
+    if ((k == 'v' || k == 'V') && g_clip[0]) { pickCanned(0); return true; }
     _canned = -1;   // any other key closes the picker
     return true;
   }
@@ -2021,6 +2109,8 @@ bool ChatScreen::nav(NavEvent e) {
     return true;
   }
   if (_overlay == OV_MSG_INFO) {
+    if (e == NAV_UP)   { infoStep(-1); return true; }   // older message
+    if (e == NAV_DOWN) { infoStep(1);  return true; }   // newer message
     if (e == NAV_SELECT || e == NAV_BACK || e == NAV_LEFT) _overlay = OV_NONE;
     return true;
   }
@@ -2050,8 +2140,8 @@ bool ChatScreen::nav(NavEvent e) {
   if (_canned >= 0) {
     switch (e) {
       case NAV_UP:    if (_canned > 0) _canned--; return true;
-      case NAV_DOWN:  if (_canned < N_CANNED - 1) _canned++; return true;
-      case NAV_SELECT: sendCanned(_canned); return true;
+      case NAV_DOWN:  if (_canned < cannedRows() - 1) _canned++; return true;
+      case NAV_SELECT: pickCanned(_canned); return true;
       case NAV_BACK:  _canned = -1; return true;
       default: return true;
     }

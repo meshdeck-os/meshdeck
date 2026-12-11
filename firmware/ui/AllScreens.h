@@ -143,8 +143,12 @@ private:
   void infoSave();
   void drawDeleteConfirm();
   void deleteCurrent();
-  void infoResend();                    // r: resend a Not delivered DM
+  void infoResend();                    // r: resend a Not delivered DM / unheard channel msg
   bool infoCanResend();
+  void infoCopy();                      // c: copy the message text (paste from Quick messages)
+  void infoStep(int dir);               // trackball: older (-1) / newer (+1) message
+  int  cannedRows();                    // quick messages rows (+1 Paste row when copied)
+  void pickCanned(int row);
   int  newestOut(bool failed_only);     // newest outgoing msg index in this thread, or -1
   bool _pick_new_msg = false;     // contact picker mode: true = open DM, false = share
   bool openDMAt(int picker_i);    // open/create a DM thread for the picked contact (#6)
