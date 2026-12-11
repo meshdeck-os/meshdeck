@@ -115,7 +115,7 @@ static bool isStepItem(int i) {
   switch (i) {
     case SI_SF: case SI_BW: case SI_CR: case SI_PATHMODE: case SI_POWER:
     case SI_BRIGHT: case SI_KBLIGHT: case SI_TIMEOUT: case SI_TZ: case SI_VOL: case SI_TOUCHMAP:
-    case SI_TBSPEED: case SI_ADVINT: case SI_ADVMOVE: case SI_ROOMTRIES:
+    case SI_TBSPEED: case SI_ADVINT: case SI_ADVMOVE: case SI_ROOMTRIES: case SI_DMRETRY:
       return true;
     default:
       return false;

@@ -312,6 +312,12 @@ public:
   void openThread(int thread_idx);                                // jumps to chat screen
   // delivery status (DeliveryTrack.cpp): live detail for recent sends, or nullptr
   DTEntry* delivery(const DeckMsg* m) { return dtrack.find(m); }
+  bool deleteChatThread(int idx) {            // Chat > Delete this chat
+    DeckThread* t = store.thread(idx);
+    if (!t) return false;
+    dtrack.threadRemoved(t, store.numThreads());
+    return store.removeThread(idx);
+  }
   bool deliveryLive(const DeckThread* t) { return dtrack.live(t); }
   bool resendDM(DeckThread* t, DeckMsg* m);                       // a Not delivered DM, in place
   // automatic DM retries after no ACK: 0 = off (default), up to DM_RETRIES_MAX

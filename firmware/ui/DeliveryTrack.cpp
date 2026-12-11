@@ -201,3 +201,16 @@ bool UITask::resendDM(DeckThread* t, DeckMsg* m) {
   _dirty = true;
   return true;
 }
+
+void DeliveryTrack::threadRemoved(const DeckThread* gone, int num_threads_before) {
+  if (!gone || !_store) return;
+  const DeckThread* first = _store->thread(0);
+  if (!first) return;
+  const DeckThread* end = first + num_threads_before;
+  for (int i = 0; i < DT_SLOTS; i++) {
+    DTEntry& e = _e[i];
+    if (!e.used || !e.t) continue;
+    if (e.t == gone) { memset(&e, 0, sizeof(e)); continue; }
+    if (e.t > gone && e.t < end) e.t = e.t - 1;   // its tab slides down one place
+  }
+}
