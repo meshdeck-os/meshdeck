@@ -1,4 +1,5 @@
 #include "AllScreens.h"
+#include "BatteryLog.h"
 #include "../MyMesh.h"
 
 /*
@@ -10,8 +11,8 @@
  *
  * Trackball: roll to move, click to toggle, left/right on a slider to adjust.
  * Touch: tap a tile, tap or drag a slider, swipe up to close.
- * Open it with a swipe down from the top edge of the screen, or
- * QUICK_PANEL_KEY (see UITask::dispatchInput).
+ * Open it from its tile (Home / All apps), a swipe down from the top edge of
+ * the screen, or QUICK_PANEL_KEY (see UITask::dispatchInput).
  */
 
 enum QTile : int {
@@ -277,7 +278,9 @@ void QuickScreen::draw() {
     if (ui.batteryCharging()) snprintf(bat, sizeof(bat), "USB power");
     else {
       int pct = ui.batteryPercent();
-      if (pct >= 0) snprintf(bat, sizeof(bat), "%d%%", pct);
+      int h10 = BattLog::hoursLeftX10();
+      if (pct >= 0 && h10 >= 0 && h10 < 999) snprintf(bat, sizeof(bat), "%d%% ~%dh left", pct, (h10 + 5) / 10);
+      else if (pct >= 0) snprintf(bat, sizeof(bat), "%d%%", pct);
       else snprintf(bat, sizeof(bat), "battery --");
     }
     int nc = ui.mesh ? ui.mesh->getNumContacts() : 0;
