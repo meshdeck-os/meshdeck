@@ -350,6 +350,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   store.begin();
   mutes.load();
   dtrack.bind(&store);
+  loadDmRetries();
   loadRoomCreds();
   // Auto-login saved rooms a few seconds after boot (mesh + paths settle)
   if (_room_cred_n > 0) _auto_login_at = millis() + 8000;
@@ -1308,6 +1309,19 @@ void UITask::onContactMsg(const ContactInfo& from, const char* text, uint32_t se
 
   // ---- store + UI ----
   DeckThread* t = blocked ? nullptr : store.forContact(from.id.pub_key, from.name);
+  // A DM resent because its ACK got lost keeps its original timestamp (MeshCore
+  // retries, and DM retries here): if this copy is already shown, skip it.
+  // MeshCore has already sent the ACK, so the sender still sees Delivered.
+  if (t && sender_ts && from.type != ADV_TYPE_ROOM && from.type != ADV_TYPE_REPEATER) {
+    for (int j = t->count - 1, k = 0; j >= 0 && k < 8; j--, k++) {
+      DeckMsg* old = store.msgAt(t, j);
+      if (old && !(old->flags & MF_OUT) && old->ts == ts && strcmp(old->text, body_clean) == 0) {
+        _rx_route_ok = false;
+        termLog(C_TERM_SYS, "[DM] %s: repeat of a message already shown", sender_clean);
+        return;
+      }
+    }
+  }
   if (t) {
     attachRxRoute(t, store.addMsg(t, sender_clean, body_clean, ts, 0, (int8_t)(snr * 4), path_len, 0));
   } else if (!blocked) {
@@ -3294,6 +3308,27 @@ void UITask::setBluetooth(bool on) {
 }
 
 // ---------------------------------------------------------------- WiFi
+
+// DM retries (Settings): own small file, so DeckSettings stays unchanged
+#define DM_RETRY_FILE "/dmretry.cfg"
+
+void UITask::loadDmRetries() {
+  File f = SPIFFS.open(DM_RETRY_FILE, "r");
+  if (!f) return;                          // no file: off
+  int v = f.readStringUntil('\n').toInt();
+  f.close();
+  _dm_retries = (uint8_t)(v < 0 ? 0 : v > DM_RETRIES_MAX ? DM_RETRIES_MAX : v);
+}
+
+void UITask::setDmRetries(uint8_t n) {
+  if (n > DM_RETRIES_MAX) n = DM_RETRIES_MAX;
+  if (n == _dm_retries) return;
+  _dm_retries = n;
+  File f = SPIFFS.open(DM_RETRY_FILE, "w");
+  if (!f) return;
+  f.printf("%u\n", (unsigned)n);
+  f.close();
+}
 
 void UITask::loadWifi() {
   File f = SPIFFS.open("/wifi.cfg", "r");

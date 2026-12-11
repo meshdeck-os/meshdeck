@@ -349,7 +349,12 @@ static bool deliveryLine(UITask& ui, const DeckThread* t, const DeckMsg* m, bool
     return true;
   }
   if (!e) { snprintf(a, asz, "Waiting..."); return true; }
-  snprintf(a, asz, "Waiting %lus", age_s);
+  if (e->attempt) {                        // automatic retry under way (Settings > DM retries)
+    snprintf(a, asz, "Retry %u/%u... %lus", (unsigned)e->attempt, (unsigned)e->retries, age_s);
+    ac = C_YELLOW;
+  } else {
+    snprintf(a, asz, "Waiting %lus", age_s);
+  }
   if (e->nechoes) {
     snprintf(b, bsz, "heard x%u", (unsigned)e->nechoes);
     bc = C_CYAN;
@@ -816,6 +821,11 @@ void ChatScreen::drawMsgInfo() {
       uint16_t sc = C_FG_DIM;
       if (m->flags & MF_DELIVERED) { snprintf(line, sizeof(line), "Delivered"); sc = C_GREEN; }
       else if (m->flags & MF_FAILED) { snprintf(line, sizeof(line), "Not delivered (no ACK came back)"); sc = C_RED; }
+      else if (e && e->attempt) {
+        snprintf(line, sizeof(line), "Retry %u/%u, waiting %lus", (unsigned)e->attempt,
+                 (unsigned)e->retries, (unsigned long)((millis() - e->sent_ms) / 1000));
+        sc = C_YELLOW;
+      }
       else if (e) snprintf(line, sizeof(line), "Waiting for ACK  %lus",
                            (unsigned long)((millis() - e->sent_ms) / 1000));
       else snprintf(line, sizeof(line), "Waiting for ACK");
@@ -837,6 +847,13 @@ void ChatScreen::drawMsgInfo() {
       if (e && e->trip_ms && (m->flags & MF_DELIVERED)) {
         snprintf(line, sizeof(line), "ACK came back after %lu.%lu s",
                  (unsigned long)(e->trip_ms / 1000), (unsigned long)((e->trip_ms % 1000) / 100));
+        c.setCursor(8, y);
+        c.print(line);
+        y += MI_LINE;
+      }
+      if (e && e->attempt) {
+        snprintf(line, sizeof(line), "Sent %u times (%u automatic retr%s)", (unsigned)(e->attempt + 1),
+                 (unsigned)e->attempt, e->attempt == 1 ? "y" : "ies");
         c.setCursor(8, y);
         c.print(line);
         y += MI_LINE;

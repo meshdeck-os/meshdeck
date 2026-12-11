@@ -314,6 +314,10 @@ public:
   DTEntry* delivery(const DeckMsg* m) { return dtrack.find(m); }
   bool deliveryLive(const DeckThread* t) { return dtrack.live(t); }
   bool resendDM(DeckThread* t, DeckMsg* m);                       // a Not delivered DM, in place
+  // automatic DM retries after no ACK: 0 = off (default), up to DM_RETRIES_MAX
+  static constexpr uint8_t DM_RETRIES_MAX = 3;
+  uint8_t dmRetries() const { return _dm_retries; }
+  void setDmRetries(uint8_t n);                                   // saved to /dmretry.cfg
 
   // channels (mesh slot indices; empty slots have blank name + zero secret)
   int  channelCount();                                            // occupied slots only
@@ -580,6 +584,9 @@ private:
   void trackSent(DeckThread* t, DeckMsg* m, uint32_t pkt_ts, uint32_t ack,
                  uint32_t timeout_ms, uint8_t route);
   void deliveryTick();
+  bool retryDM(DTEntry* e);
+  uint8_t _dm_retries = 0;
+  void loadDmRetries();
 
   // serial terminal input
   char _ser_line[96];
