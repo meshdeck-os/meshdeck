@@ -381,6 +381,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   _lock = new LockScreen(*this);
   _lock->load();
   _screens[SCR_QUICK]     = new QuickScreen(*this);
+  _screens[SCR_TELEMETRY] = new TelemetryScreen(*this);
 
 
   termLog(C_TERM_SYS, "MeshDeck v%s on MeshCore %s", MESHDECK_VERSION, FIRMWARE_VERSION);

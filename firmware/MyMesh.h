@@ -147,6 +147,11 @@ public:
   void ensureServerSession(const ContactInfo& contact);
   // Zero sync_since and persist so next login re-requests full room backlog
   bool resetRoomSyncSince(ContactInfo& contact);
+  // Telemetry request made on the device (Contacts -> Telemetry). The reply is
+  // delivered to AbstractUITask::onTelemetryResponse(); it is tracked apart
+  // from the phone app's pending_telemetry so neither cancels the other.
+  // Returns the request tag, or 0 if it could not be sent.
+  uint32_t sendTelemetryRequest(const ContactInfo& to, uint32_t& est_timeout, bool& flood);
   // Repeater admin screen: send a request (status, neighbours) to a server we
   // are logged in to. Returns the tag its reply carries (0 = not sent); the
   // reply goes to the UI's onAdminResponse(). A few can be in flight at once.
@@ -266,6 +271,7 @@ private:
   uint32_t pending_status;
   uint32_t pending_telemetry, pending_discovery;   // pending _TELEMETRY_REQ
   uint32_t pending_req;   // pending _BINARY_REQ
+  uint32_t ui_pending_telemetry = 0;   // telemetry request sent from the device UI
   // Repeater admin requests in flight (matched by tag + key prefix)
   struct AdminReq { uint32_t tag; uint8_t prefix[4]; };
   AdminReq admin_reqs[4];

@@ -89,6 +89,9 @@ public:
   // trace route result
   virtual void onTraceResult(uint32_t tag, uint8_t path_len, const uint8_t* path_hashes,
                              const uint8_t* path_snrs, uint8_t snr_count, float final_snr) {}
+  // telemetry reply (CayenneLPP bytes, without the 4-byte tag) from a contact,
+  // for a request made on the device or by the phone app
+  virtual void onTelemetryResponse(const ContactInfo& from, const uint8_t* lpp, uint8_t len) {}
   // a send timed out with no ACK
   virtual void onSendTimeout() {}
   // free-form log line for the terminal screen (also mirrored to USB serial)

@@ -9,15 +9,15 @@
 #define VISIBLE ((SCREEN_H - LIST_TOP) / ROW_H)
 #ifdef MESHDECK_BETA
 static const char* ACTIONS[] = {
-  "Message", "Call...", "Show path", "Trace route", "Reset path", "Share (0-hop)", "Remove", "Block"
+  "Message", "Call...", "Show path", "Trace route", "Telemetry", "Reset path", "Share (0-hop)", "Remove", "Block"
 };
-// indices: 0 Message, 1 Call, 2 Show path, 3 Trace, 4 Reset, 5 Share, 6 Remove, 7 Block
+// indices: 0 Message, 1 Call, 2 Show path, 3 Trace, 4 Telemetry, 5 Reset, 6 Share, 7 Remove, 8 Block
 #else
 // No Call... on stable - voice is beta-only
 static const char* ACTIONS[] = {
-  "Message", "Show path", "Trace route", "Reset path", "Share (0-hop)", "Remove", "Block"
+  "Message", "Show path", "Trace route", "Telemetry", "Reset path", "Share (0-hop)", "Remove", "Block"
 };
-// indices: 0 Message, 1 Show path, 2 Trace, 3 Reset, 4 Share, 5 Remove, 6 Block
+// indices: 0 Message, 1 Show path, 2 Trace, 3 Telemetry, 4 Reset, 5 Share, 6 Remove, 7 Block
 #endif
 #define N_ACTIONS ((int)(sizeof(ACTIONS) / sizeof(ACTIONS[0])))
 #define ACT_BLOCK (N_ACTIONS - 1)   // last entry; "Unblock" when blocked (#6)
@@ -285,9 +285,19 @@ void ContactsScreen::action(int which) {
       break;
     }
 #ifdef MESHDECK_BETA
-    case 4:
+    case 4:   // Telemetry
 #else
-    case 3:
+    case 3:   // Telemetry
+#endif
+    {
+      ContactInfo* live = ui.mesh->lookupContactByPubKey(ct.id.pub_key, 6);
+      ui.openTelemetry(live ? *live : ct);
+      break;
+    }
+#ifdef MESHDECK_BETA
+    case 5:
+#else
+    case 4:
 #endif
     {
       ContactInfo* live = ui.mesh->lookupContactByPubKey(ct.id.pub_key, 6);
@@ -298,9 +308,9 @@ void ContactsScreen::action(int which) {
       break;
     }
 #ifdef MESHDECK_BETA
-    case 5:
+    case 6:
 #else
-    case 4:
+    case 5:
 #endif
     {
       ui.mesh->shareContactZeroHop(ct);
@@ -308,9 +318,9 @@ void ContactsScreen::action(int which) {
       break;
     }
 #ifdef MESHDECK_BETA
-    case 6:
+    case 7:
 #else
-    case 5:
+    case 6:
 #endif
     {
       ContactInfo* live = ui.mesh->lookupContactByPubKey(ct.id.pub_key, 6);

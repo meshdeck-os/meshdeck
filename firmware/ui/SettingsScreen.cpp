@@ -11,6 +11,7 @@ enum SetItem : int {
   SI_NAME = 0, SI_FREQ, SI_SF, SI_BW, SI_CR, SI_PATHMODE, SI_POWER, SI_PRESET,
   SI_BRIGHT, SI_KBLIGHT, SI_TIMEOUT, SI_TZ, SI_ALWAYS, SI_LOCK, SI_LOCKPIN, SI_SOUND, SI_VOL, SI_FLIP, SI_TOUCHMAP, SI_TBSPEED, SI_ADVINT, SI_ADVMOVE, SI_SOSEN, SI_PWRSAVE, SI_BATTERY, SI_BIGTEXT,
   SI_GPS, SI_GPSINFO, SI_WIFISSID, SI_WIFIPASS, SI_WIFI, SI_LOCPOL, SI_MANLAT, SI_MANLON, SI_AUTOADD,
+  SI_TELBASE, SI_TELLOC, SI_TELENV,
   SI_ROOMTRIES,
   SI_ADVERT, SI_ADVERTF, SI_CLEARMSG, SI_CLEARCONTACTS, SI_DLMAP, SI_SDPREP, SI_SDMAPS, SI_SDUPDATE, SI_ABOUT,
   SI_COUNT
@@ -20,6 +21,7 @@ static const char* LABELS[SI_COUNT] = {
   "Node name", "Frequency (MHz)", "Spreading factor", "Bandwidth (kHz)", "Coding rate", "Path mode", "TX power (dBm)", "Radio preset setup",
   "Brightness", "Keyboard light", "Screen timeout (s)", "Time zone", "Always-on clock", "Lock screen", "Lock PIN", "Sounds", "Volume", "Flip display", "Touch mapping", "Trackball speed", "Auto-advert (min)", "Advert on move (m)", "SOS beacon", "Power saver", "Battery", "Large chat text",
   "GPS module", "GPS info", "WiFi network (SSID)", "WiFi password", "WiFi connect", "Share location in advert", "Manual latitude", "Manual longitude", "Auto-add contacts",
+  "Share battery with", "Share position with", "Share sensors with",
   "Room auto-login tries",
   "Send advert (0-hop)", "Send advert (flood)", "Clear message history", "Delete all contacts", "Download maps (WiFi)", "Prepare SD (maps folder)", "Reload SD map packs", "Update firmware", "About"
 };
@@ -88,6 +90,19 @@ void SettingsScreen::enter() {
   _dragged = false;
   _drag_acc = 0;
   rebuildFilter();
+}
+
+// Who may read this device's telemetry (MeshCore NodePrefs telemetry_mode_*).
+// "picked" = only contacts whose permission bit is set (Contacts -> Telemetry, b/p/s).
+static bool isTelemItem(int i) { return i == SI_TELBASE || i == SI_TELLOC || i == SI_TELENV; }
+static uint8_t* telemMode(NodePrefs* p, int i) {
+  return i == SI_TELBASE ? &p->telemetry_mode_base :
+         i == SI_TELLOC  ? &p->telemetry_mode_loc  : &p->telemetry_mode_env;
+}
+static const char* telemModeName(uint8_t m) {
+  if (m == TELEM_MODE_ALLOW_ALL) return "everyone";
+  if (m == TELEM_MODE_ALLOW_FLAGS) return "picked contacts";
+  return "no one";
 }
 
 static bool isTextItem(int i) {
@@ -220,6 +235,7 @@ void SettingsScreen::draw() {
       case SI_MANLAT:  snprintf(v, sizeof(v), "%.5f", ui.set.man_lat / 1000000.0); break;
       case SI_MANLON:  snprintf(v, sizeof(v), "%.5f", ui.set.man_lon / 1000000.0); break;
       case SI_AUTOADD: strcpy(v, (p->manual_add_contacts & 1) ? "manual" : "auto"); break;
+      case SI_TELBASE: case SI_TELLOC: case SI_TELENV: strcpy(v, telemModeName(*telemMode(p, i))); break;
       case SI_ROOMTRIES: snprintf(v, sizeof(v), "%d", ui.autoLoginMaxTries()); break;
       case SI_SDMAPS:  snprintf(v, sizeof(v), "%d loaded  >", ui.sdmaps.count()); break;
       case SI_ADVERT: case SI_ADVERTF: case SI_SDUPDATE: strcpy(v, ">"); break;
@@ -285,6 +301,13 @@ void SettingsScreen::draw() {
   else if (item == SI_TZ) c.print(ui.set.tz_zone ? "enter=choose a zone" : "enter=choose a zone  L/R=offset");
   else if (item == SI_LOCK) c.print("L/R=off / no PIN / with PIN  0 on Home locks");
   else if (item == SI_LOCKPIN) c.print("enter=set a 4-digit PIN (turns PIN lock on)");
+  else if (item >= 0 && isTelemItem(item)) {
+    // MeshCore only answers when battery may be read, so the others depend on it
+    if (item != SI_TELBASE && ui.prefs && ui.prefs->telemetry_mode_base == TELEM_MODE_DENY)
+      c.print("Battery is 'no one', so nothing is sent");
+    else
+      c.print("picked = Contacts > Telemetry, b/p/s keys");
+  }
   else if (_touch_hint) {
     if (item >= 0 && isTextItem(item)) c.print("tap again=edit  drag=scroll");
     else if (item >= 0 && isStepItem(item)) c.print("tap < or > to change  drag=scroll");
@@ -421,6 +444,13 @@ void SettingsScreen::adjust(int dir) {
     }
     case SI_LOCPOL: p->advert_loc_policy = p->advert_loc_policy ? 0 : 1; break;
     case SI_AUTOADD: p->manual_add_contacts ^= 1; break;
+    case SI_TELBASE: case SI_TELLOC: case SI_TELENV: {
+      // no one -> picked contacts -> everyone, wrapping (Enter steps forward)
+      uint8_t* m = telemMode(p, item);
+      int v = (*m <= TELEM_MODE_ALLOW_ALL) ? *m : TELEM_MODE_DENY;
+      *m = (uint8_t)((v + (dir > 0 ? 1 : 2)) % 3);
+      break;
+    }
     case SI_ROOMTRIES: {
       int t = (int)ui.set.room_login_tries + dir;
       if (t < 1) t = 1;
