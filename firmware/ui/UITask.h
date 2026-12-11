@@ -26,7 +26,7 @@ class LockScreen;   // lock screen overlay (LockScreen.h)
 enum ScreenId : uint8_t {
   SCR_HOME = 0, SCR_CHAT, SCR_CONTACTS, SCR_MAP, SCR_NEWMAPS, SCR_LASTHEARD, SCR_REPEATERS,
   SCR_TRACE, SCR_NOISE, SCR_TERMINAL, SCR_SETTINGS, SCR_QR,
-  SCR_ONBOARD, SCR_DIAG, SCR_SOS, SCR_MAPDL, SCR_WIFI, SCR_CHANNELS, SCR_VOICE, SCR_GPS, SCR_APPS, SCR_PINS, SCR_FILES, SCR_UPDATE, SCR_TRAILS, SCR_TZ, SCR_BATTERY, SCR_TRAFFIC, SCR_QUICK, SCR_TELEMETRY, SCR_BACKUP, SCR_RESTORE, SCR_COUNT
+  SCR_ONBOARD, SCR_DIAG, SCR_SOS, SCR_MAPDL, SCR_WIFI, SCR_CHANNELS, SCR_VOICE, SCR_GPS, SCR_APPS, SCR_PINS, SCR_FILES, SCR_UPDATE, SCR_TRAILS, SCR_TZ, SCR_BATTERY, SCR_TRAFFIC, SCR_QUICK, SCR_TELEMETRY, SCR_BACKUP, SCR_RESTORE, SCR_SOSALERT, SCR_COUNT
 };
 
 class Screen {
@@ -249,10 +249,25 @@ public:
   void sendSOSNow();
   // #25 phase 3: the SOS screen chooses where (own position or a map pin) and
   // which channel. Both start the same 2-minute beacon; stop it with toggleSOS().
-  bool startSOSHere(int channel_idx);
-  bool startSOSAt(double lat, double lon, const char* label, int channel_idx);
+  // drill: clearly marked practice messages ("DRILL - SOS! ..." / MECP D01).
+  bool startSOSHere(int channel_idx, bool drill = false);
+  bool startSOSAt(double lat, double lon, const char* label, int channel_idx, bool drill = false);
   void openSOSFor(int pin_idx);        // SOS screen with "Where" set to this pin
   void fmtOwnSOS(char* out, size_t n, double lat, double lon) const;
+  // The exact beacon text in the chosen SOS format (Settings: MeshDeck or MECP).
+  // pin_label nullptr = own position; have_pos false = "no GPS fix".
+  void fmtSOSBeacon(char* out, size_t n, const char* pin_label, bool have_pos,
+                    double lat, double lon, bool drill, bool mecp) const;
+  // Roadmap #5: the beacon can end by itself (acknowledged / after N sends).
+  bool sosDrill() const { return _sos_drill; }
+  int  sosSends() const { return _sos_sends; }
+  bool sosHeardIn(bool dm, uint8_t chan) const { return _sos_active && (dm || chan == _sos_chan); }
+  void sosAcked(const char* by);       // someone acknowledged our SOS: stop the beacon
+  bool sosEnded() const { return _sos_ended; }    // stopped, "I am OK" not sent or dismissed
+  const char* sosEndWhy() const { return _sos_end_why; }
+  bool sosEndDrill() const { return _sos_end_drill; }
+  void sosSendOk();                    // "I am OK" (MECP B03) / "drill over" to the beacon channel
+  void sosDismissEnd() { _sos_ended = false; _dirty = true; }
   bool sosAtPin() const { return _sos_pin; }
   const char* sosLabel() const { return _sos_label; }
   int  sosChannel() const { return _sos_chan; }
@@ -552,6 +567,14 @@ private:
   double _sos_lat = 0, _sos_lon = 0;
   char _sos_label[WP_NAME_MAX + 1] = "";
   int  _sos_chan = 0;                              // mesh channel index (0 = Public)
+  bool _sos_drill = false;                         // practice beacon (#5)
+  bool _sos_mecp = false;                          // MECP format, fixed when started
+  uint16_t _sos_sends = 0;                         // beacons sent so far
+  bool _sos_ended = false;                         // stopped; offer "I am OK" (SOS screen)
+  char _sos_end_why[40] = "";                      // "Acknowledged by Sam" / "Stopped after 10 sends"
+  int  _sos_end_chan = 0;
+  bool _sos_end_drill = false, _sos_end_mecp = false;
+  void stopSOS(const char* why);
 
   // GPS fix tracking + map hand-off
   uint32_t _gps_fix_ms = 0;                        // millis() of last valid fix (0 = never)

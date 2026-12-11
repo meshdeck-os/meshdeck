@@ -4,12 +4,13 @@
 #include "BatteryLog.h"
 #include "GpsPower.h"
 #include "LockScreen.h"
+#include "SosAlerts.h"
 #include <helpers/TxtDataHelpers.h>
 #include <string.h>
 
 enum SetItem : int {
   SI_NAME = 0, SI_FREQ, SI_SF, SI_BW, SI_CR, SI_PATHMODE, SI_POWER, SI_PRESET,
-  SI_BRIGHT, SI_KBLIGHT, SI_TIMEOUT, SI_TZ, SI_ALWAYS, SI_LOCK, SI_LOCKPIN, SI_SOUND, SI_VOL, SI_FLIP, SI_TOUCHMAP, SI_TBSPEED, SI_ADVINT, SI_ADVMOVE, SI_SOSEN, SI_PWRSAVE, SI_BATTERY, SI_BIGTEXT,
+  SI_BRIGHT, SI_KBLIGHT, SI_TIMEOUT, SI_TZ, SI_ALWAYS, SI_LOCK, SI_LOCKPIN, SI_SOUND, SI_VOL, SI_FLIP, SI_TOUCHMAP, SI_TBSPEED, SI_ADVINT, SI_ADVMOVE, SI_SOSEN, SI_SOSFMT, SI_SOSSTOP, SI_SOSALERT, SI_PWRSAVE, SI_BATTERY, SI_BIGTEXT,
   SI_GPS, SI_GPSINFO, SI_WIFISSID, SI_WIFIPASS, SI_WIFI, SI_LOCPOL, SI_MANLAT, SI_MANLON, SI_AUTOADD,
   SI_TELBASE, SI_TELLOC, SI_TELENV,
   SI_DMRETRY, SI_ROOMTRIES,
@@ -19,7 +20,7 @@ enum SetItem : int {
 
 static const char* LABELS[SI_COUNT] = {
   "Node name", "Frequency (MHz)", "Spreading factor", "Bandwidth (kHz)", "Coding rate", "Path mode", "TX power (dBm)", "Radio preset setup",
-  "Brightness", "Keyboard light", "Screen timeout (s)", "Time zone", "Always-on clock", "Lock screen", "Lock PIN", "Sounds", "Volume", "Flip display", "Touch mapping", "Trackball speed", "Auto-advert (min)", "Advert on move (m)", "SOS beacon", "Power saver", "Battery", "Large chat text",
+  "Brightness", "Keyboard light", "Screen timeout (s)", "Time zone", "Always-on clock", "Lock screen", "Lock PIN", "Sounds", "Volume", "Flip display", "Touch mapping", "Trackball speed", "Auto-advert (min)", "Advert on move (m)", "SOS beacon", "SOS format", "SOS auto-stop", "SOS alerts", "Power saver", "Battery", "Large chat text",
   "GPS module", "GPS info", "WiFi network (SSID)", "WiFi password", "WiFi connect", "Share location in advert", "Manual latitude", "Manual longitude", "Auto-add contacts",
   "Share battery with", "Share position with", "Share sensors with",
   "DM retries", "Room auto-login tries",
@@ -206,6 +207,9 @@ void SettingsScreen::draw() {
         else snprintf(v, sizeof(v), "UTC%+d  >", ui.set.tz_offset);
         break;
       case SI_SOSEN:   strcpy(v, ui.set.sos_disabled ? "off" : "on"); break;
+      case SI_SOSALERT: strcpy(v, Sos::cfg.alerts ? "on" : "off"); break;
+      case SI_SOSFMT:  strcpy(v, Sos::cfg.format == Sos::FMT_MECP ? "MECP + text" : "MeshDeck"); break;
+      case SI_SOSSTOP: if (Sos::cfg.auto_stop) snprintf(v, sizeof(v), "after %d sends", Sos::cfg.auto_stop); else strcpy(v, "never"); break;
       case SI_ADVMOVE: if (ui.set.adv_move_10m) snprintf(v, sizeof(v), "%dm", ui.set.adv_move_10m * 10); else strcpy(v, "off"); break;
       case SI_PWRSAVE: strcpy(v, (ui.set.ui_flags & UIF_PWRSAVE) ? "on" : "off"); break;
       case SI_BATTERY: {
@@ -322,6 +326,9 @@ void SettingsScreen::draw() {
       c.print("picked = Contacts > Telemetry, b/p/s keys");
   }
   else if (item == SI_DMRETRY) c.print("L/R=change  resend a DM that gets no ACK");
+  else if (item == SI_SOSALERT) c.print("alarm + full screen for an incoming SOS");
+  else if (item == SI_SOSFMT) c.print("MECP: codes MECP apps read, then the text");
+  else if (item == SI_SOSSTOP) c.print("L/R=change  beacon sends every 2 min");
   else if (_touch_hint) {
     if (item >= 0 && isTextItem(item)) c.print("tap again=edit  drag=scroll");
     else if (item >= 0 && isStepItem(item)) c.print("tap < or > to change  drag=scroll");
@@ -375,6 +382,23 @@ void SettingsScreen::adjust(int dir) {
       if (ui.set.tz_zone == 0) ui.set.tz_offset = constrain(ui.set.tz_offset + dir, -12, 14);
       break;
     case SI_SOSEN:  ui.set.sos_disabled = !ui.set.sos_disabled; break;
+    case SI_SOSALERT:               // own file (/sos.cfg), not DeckSettings / prefs
+      Sos::cfg.alerts = !Sos::cfg.alerts;
+      Sos::saveCfg();
+      return;
+    case SI_SOSFMT:                 // next beacon started uses it
+      Sos::cfg.format = Sos::cfg.format == Sos::FMT_MECP ? Sos::FMT_MESHDECK : Sos::FMT_MECP;
+      Sos::saveCfg();
+      return;
+    case SI_SOSSTOP: {
+      static const uint8_t ST[] = { 0, 5, 10, 20 };
+      int si = 0;
+      for (int i = 0; i < 4; i++) if (Sos::cfg.auto_stop == ST[i]) si = i;
+      si = constrain(si + dir, 0, 3);
+      Sos::cfg.auto_stop = ST[si];
+      Sos::saveCfg();
+      return;
+    }
     case SI_ADVMOVE: {
       static const uint8_t MVS[] = { 0, 3, 5, 10, 15, 25 };   // units of 10 m
       int ii = 0;

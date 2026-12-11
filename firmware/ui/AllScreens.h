@@ -738,7 +738,8 @@ private:
 };
 
 // SOS beacon. Idle: choose where (my position or a map pin) and which channel,
-// see the exact message, then press Start. Active: any press stops it. (#25)
+// see the exact message, then press Start (or Drill). Active: any press stops
+// it. Ended: offer "I am OK". (#25, roadmap #5)
 class SOSScreen : public Screen {
 public:
   SOSScreen(UITask& u) : Screen(u) {}
@@ -752,14 +753,17 @@ private:
   enum Mode : uint8_t { FORM = 0, PICK_WHERE, PICK_CHAN };
   bool target(double& lat, double& lon, const char*& pin_name) const;   // false = no position
   void activate(int field);
-  void start();
+  void start(bool drill = false);
+  void endPress(int button);
   void pick(int list_idx);
   int  listCount() const;
   void drawActive();
+  void drawEnded();
   void drawForm();
   void drawList();
   Mode _mode = FORM;
-  int  _sel = 0;                // FORM focus: where / channel / start
+  int  _sel = 0;                // FORM focus: where / channel / received / start / drill
+  int  _end_sel = 0;            // ended panel: 0 = send "I am OK", 1 = done
   int  _where = -1;             // -1 = my position, else a pin index
   int  _chan = 0;               // mesh channel index (0 = Public)
   int  _req_pin = -1;
