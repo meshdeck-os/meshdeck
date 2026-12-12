@@ -2440,6 +2440,7 @@ void UITask::loop() {
   }
   reacts.loop();
   CovLog::tick();                          // coverage log: write a batch to SD when due
+  cprefs.tick(*this);                      // contacts: optional clean-up of old ones
   if (_web) _web->handleClient();          // remote screen web server
   if (_cur == SCR_FILES)                   // SD file manager: time-sliced card work
     static_cast<FilesScreen*>(_screens[SCR_FILES])->poll();

@@ -54,6 +54,7 @@ static const BkItem ITEMS[] = {
   { "/lock.cfg",          "lock.cfg",         "lock screen",    false },
   { "/sos.cfg",           "sos.cfg",          "SOS options",    false },
   { "/dmretry.cfg",       "dmretry.cfg",      "DM retries",     false },
+  { "/ctprefs.cfg",       "ctprefs.cfg",      "contact nicknames", false },
   { "/bluetooth.cfg",     "bluetooth.cfg",    "Bluetooth on/off", false },
   { "/coverage.cfg",      "coverage.cfg",     "coverage log",   false },
   { "/identity/_main.id", "identity.id",      "identity",       false },   // DataStore's identity file (keep last)
