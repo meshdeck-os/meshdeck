@@ -1412,8 +1412,10 @@ void UITask::onContactMsg(const ContactInfo& from, const char* text, uint32_t se
   char buf[48];
   if (from.type == ADV_TYPE_ROOM)
     snprintf(buf, sizeof(buf), "%s%s | %.20s", mention ? "@ " : "", from.name, body_clean);
-  else
-    snprintf(buf, sizeof(buf), "%s: %.24s", sender_clean, body_clean);
+  else {
+    const char* nk = cprefs.nick(from.id.pub_key);   // the contact's nickname, if set
+    snprintf(buf, sizeof(buf), "%s: %.24s", nk ? nk : sender_clean, body_clean);
+  }
   // A reaction whose message isn't here is a line, but a quiet one: popup only
   if (reaction < 0) {
     if (_cur != SCR_CHAT) toast(buf, C_GREEN);

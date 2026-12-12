@@ -356,7 +356,7 @@ void LockScreen::drawFace() {
   if (bm && bt) {
     const int y = 124;
     c.fillRoundRect(8, y, SCREEN_W - 16, 38, 6, C_BG_ALT);
-    const char* who = bm->sender[0] ? bm->sender : bt->title;
+    const char* who = bm->sender[0] ? bm->sender : ui.threadTitle(bt);   // DM: nickname, if set
     char ws[64], where[24], ago[8], head[64];
     Emo::fit(ws, sizeof(ws), who, 16 * 6);      // UTF-8: emoji names draw
     if (bt->kind == TK_CHANNEL) { char tt[20]; ellipsize(tt, 17, bt->title); snprintf(where, sizeof(where), "#%s", tt); }
