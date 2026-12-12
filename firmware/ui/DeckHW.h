@@ -68,6 +68,11 @@ public:
   void setTouchMap(uint8_t m) { _touch_map = m; }   // 0..3, see readTouch()
   bool hasTouch() const { return _touch_addr != 0; }
   int16_t touchStartY() const { return _t_start_y; }   // where the current/last touch began
+  // Stuck-touch guard: how many times a touch point that never moved was
+  // dropped since boot, and where the last one was (screen pixels).
+  uint16_t touchGhosts() const { return _ghosts; }
+  int16_t touchGhostX() const { return _ghost_sx; }
+  int16_t touchGhostY() const { return _ghost_sy; }
   bool hasKeyboard() const { return _kb_present; }
   // Number of runtime I2C bus recoveries done by readKey() since boot
   // (UITask logs each new one to the Terminal).
@@ -161,4 +166,13 @@ private:
   bool _t_moved = false;
   bool _pinch = false;
   int16_t _pinch_dist = 0;
+
+  // stuck-touch guard (see ghostFilter() in DeckHW.cpp)
+  uint8_t ghostFilter(uint8_t* buf, uint8_t n);
+  bool _ghost = false;                 // a stuck point is being dropped
+  int16_t _ghost_rx = 0, _ghost_ry = 0;  // its raw position
+  int16_t _gc_rx = 0, _gc_ry = 0;      // candidate: a point that hasn't moved...
+  uint32_t _gc_ms = 0;                 // ...since this time (0 = none)
+  uint16_t _ghosts = 0;
+  int16_t _ghost_sx = 0, _ghost_sy = 0;
 };

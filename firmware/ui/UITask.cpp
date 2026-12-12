@@ -2499,6 +2499,13 @@ void UITask::dispatchInput() {
       termLog(C_TERM_ERR, "kbd: no reply, I2C bus reset #%u%s", (unsigned)r,
               hw.kbRecoveryPaused() ? " (pausing resets)" : "");
     }
+    static uint16_t seen_ghosts = 0;
+    uint16_t g = hw.touchGhosts();
+    if (g != seen_ghosts) {
+      seen_ghosts = g;
+      termLog(C_TERM_ERR, "touch: ignoring a stuck touch at %d,%d (switch off and on to clear)",
+              hw.touchGhostX(), hw.touchGhostY());
+    }
   }
 
   // Software number/symbol layer. The stock keyboard chip's Alt key does NOT
