@@ -9,6 +9,16 @@
 #define SAVE_DEBOUNCE_MS 8000
 #define PERSIST_PER_THREAD 16
 
+// Unread counts, kept across a restart. A separate small file rather than a
+// field in MSG_FILE: older firmware still reads MSG_FILE unchanged (no magic
+// bump, so flashing back keeps the history), and marking a chat read writes
+// only this file, never the big message file.
+//   u32 magic "MDU1", u8 n, then n x { u8 kind, u8 channel_idx,
+//   u8 pub_prefix[6], u16 unread }   (only threads with unread > 0)
+// No file (first boot after an update, or nothing unread) = all read.
+#define UNREAD_FILE "/chat_unread.bin"
+#define UNREAD_MAGIC 0x4D445531    // "MDU1"
+
 uint16_t nameColor(const char* name) {
   uint32_t h = 5381;
   while (*name) h = h * 33 + (uint8_t)(*name++);
@@ -107,7 +117,7 @@ DeckMsg* MessageStore::addMsg(DeckThread* t, const char* sender, const char* tex
   t->head = (t->head + 1) % MD_THREAD_MSGS;
   if (t->count < MD_THREAD_MSGS) t->count++;
   t->last_ts = ts;
-  if (!(flags & MF_OUT)) t->unread++;
+  if (!(flags & MF_OUT)) { t->unread++; touchUnread(); }
 
   _dirty_at = millis();
   return m;
@@ -196,7 +206,21 @@ void MessageStore::markTimedOut() {
 }
 
 void MessageStore::markRead(DeckThread* t) {
-  if (t && t->unread) t->unread = 0;
+  if (t && t->unread) { t->unread = 0; touchUnread(); }
+}
+
+void MessageStore::setUnread(DeckThread* t, uint16_t n) {
+  if (t && t->unread != n) { t->unread = n; touchUnread(); }
+}
+
+int MessageStore::markAllRead() {
+  int n = 0;
+  for (int i = 0; i < _num; i++) {
+    n += _threads[i].unread;
+    _threads[i].unread = 0;
+  }
+  if (n) touchUnread();
+  return n;
 }
 
 void MessageStore::clearAll() {
@@ -209,6 +233,7 @@ void MessageStore::clearAll() {
   }
   _num = 0;                 // <-- this is the important line
   persistNow();             // writes an empty store to /meshdeck_msgs.bin
+  persistUnread();          // nothing left unread: removes the unread file
 }
 
 // Delete one chat tab: free its messages (and any voice clips), close the gap
@@ -227,6 +252,7 @@ bool MessageStore::removeThread(int i) {
   _num--;
   memset(&_threads[_num], 0, sizeof(DeckThread));
   persistNow();
+  touchUnread();
   return true;
 }
 
@@ -256,6 +282,64 @@ void MessageStore::loop() {
     _dirty_at = 0;
     persistNow();
   }
+  if (_unread_dirty_at && millis() - _unread_dirty_at > SAVE_DEBOUNCE_MS) {
+    _unread_dirty_at = 0;
+    persistUnread();
+  }
+}
+
+void MessageStore::persistUnread() {
+  _unread_dirty_at = 0;
+  uint8_t n = 0;
+  for (int i = 0; i < _num; i++) if (_threads[i].unread) n++;
+  if (n == 0) {                                   // all read: no file at all
+    if (SPIFFS.exists(UNREAD_FILE)) SPIFFS.remove(UNREAD_FILE);
+    return;
+  }
+  File f = SPIFFS.open(UNREAD_FILE, "w");
+  if (!f) return;
+  uint32_t magic = UNREAD_MAGIC;
+  f.write((uint8_t*)&magic, 4);
+  f.write(&n, 1);
+  for (int i = 0; i < _num; i++) {
+    const DeckThread* t = &_threads[i];
+    if (!t->unread) continue;
+    f.write(&t->kind, 1);
+    f.write(&t->channel_idx, 1);
+    f.write(t->pub_prefix, 6);
+    f.write((const uint8_t*)&t->unread, 2);
+  }
+  f.close();
+}
+
+// After load(): give each thread back its unread count. Matched by identity
+// (channel slot / contact key prefix), so a reordered or missing thread is
+// harmless; entries for threads that no longer exist are dropped.
+void MessageStore::loadUnread() {
+  File f = SPIFFS.open(UNREAD_FILE, "r");
+  if (!f) return;
+  uint32_t magic = 0;
+  uint8_t n = 0;
+  if (f.read((uint8_t*)&magic, 4) != 4 || magic != UNREAD_MAGIC || f.read(&n, 1) != 1) {
+    f.close();
+    return;
+  }
+  for (int k = 0; k < n; k++) {
+    uint8_t rec[10];
+    if (f.read(rec, sizeof(rec)) != (int)sizeof(rec)) break;
+    uint16_t u = (uint16_t)(rec[8] | (rec[9] << 8));
+    for (int i = 0; i < _num; i++) {
+      DeckThread* t = &_threads[i];
+      if (t->kind != rec[0]) continue;
+      if (t->kind == TK_CHANNEL ? t->channel_idx != rec[1] : memcmp(t->pub_prefix, rec + 2, 6) != 0)
+        continue;
+      // only the newest PERSIST_PER_THREAD messages survive a restart, and an
+      // unread count can't point above the oldest message still there
+      t->unread = u < t->count ? u : t->count;
+      break;
+    }
+  }
+  f.close();
 }
 
 void MessageStore::persistNow() {
@@ -316,8 +400,9 @@ void MessageStore::load() {
     }
     t->count = n;
     t->head = n % MD_THREAD_MSGS;
-    t->unread = 0;
+    t->unread = 0;            // set from UNREAD_FILE below (older files: none = 0)
     _num++;
   }
   f.close();
+  loadUnread();
 }

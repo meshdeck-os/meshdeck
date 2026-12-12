@@ -1594,7 +1594,7 @@ void ChatScreen::settleRead() {
   if (idx < 0 || idx >= ui.store.numThreads()) return;
   syncTracking();
   const int keep = incomingInNewest(t, _ack_unseen);
-  if (keep < (int)t->unread) t->unread = (uint16_t)keep;
+  if (keep < (int)t->unread) ui.store.setUnread(t, (uint16_t)keep);   // saved for the next boot
 }
 
 void ChatScreen::jumpNewest() {
