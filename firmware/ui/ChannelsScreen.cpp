@@ -16,7 +16,9 @@
  * the same way the companion protocol does.
  */
 
-#define CH_ROW_H 22
+// one line per channel; taller at Large / Huge text (22 at Normal)
+static int chRowH() { return 14 + 8 * txtList(); }
+#define CH_ROW_H (chRowH())
 #define CH_TOP   (STATUS_H + 6)
 #define CH_VIS   ((SCREEN_H - CH_TOP - 14) / CH_ROW_H)
 
@@ -236,33 +238,41 @@ void ChannelsScreen::draw() {
       char nm[32];
       if (mi < 0 || !ui.channelNameAt(mi, nm, sizeof(nm))) strcpy(nm, "?");
 
+      const int ls = txtList();
+      const int my = y + 5 + 4 * (ls - 1);      // 1x markers, centred on the row
       bool is_pub = mi >= 0 && ui.channelIsPublic(mi);
       c.setTextColor(is_pub ? C_ORANGE : (sel ? C_FG : C_FG_DIM));
       c.setCursor(12, y + 5);
+      c.setTextSize(ls);
       c.print("# ");
       {
         char line[28];
-        ellipsize(line, sizeof(line), nm);
+        int lmax = (SCREEN_W - 12 - 90) / (6 * ls) - 2 + 1;   // after "# ", + NUL
+        if (lmax > (int)sizeof(line)) lmax = sizeof(line);
+        ellipsize(line, lmax, nm);
         c.print(line);
       }
+      c.setTextSize(1);
       if (mi >= 0 && ui.channelMuted(mi)) {   // #6: quiet channel marker
         c.setTextColor(C_FG_DIM);
-        c.setCursor(SCREEN_W - 8 - 13 * 6, y + 5);
+        c.setCursor(SCREEN_W - 8 - 13 * 6, my);
         c.print("muted");
       }
       if (is_pub) {
         c.setTextColor(C_FG_FAINT);
-        c.setCursor(SCREEN_W - 8 - 6 * 6, y + 5);
+        c.setCursor(SCREEN_W - 8 - 6 * 6, my);
         c.print("public");
       } else if (sel) {
         c.setTextColor(C_ACCENT);
-        c.setCursor(SCREEN_W - 8 - 4 * 6, y + 5);
+        c.setCursor(SCREEN_W - 8 - 4 * 6, my);
         c.print("menu");
       }
     } else {
       c.setTextColor(sel ? C_GREEN : C_FG_DIM);
       c.setCursor(12, y + 5);
+      c.setTextSize(txtList());
       c.print("+ Add channel");
+      c.setTextSize(1);
     }
   }
 

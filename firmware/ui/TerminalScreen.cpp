@@ -25,7 +25,7 @@ void TerminalScreen::draw() {
   for (int i = newest; i >= 0 && y >= T_TOP; i--) {
     TermLine* l = ui.termLine(i);
     if (!l) break;
-    c.setTextColor(l->color);
+    c.setTextColor(Theme::remap(l->color));   // logged in another theme
     c.setCursor(2, y);
     c.print(l->text);
     y -= T_LINE_H;

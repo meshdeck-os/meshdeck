@@ -588,7 +588,7 @@ void SosAlertScreen::drawDetail(Alert& a) {
   c.fillRect(0, STATUS_H, SCREEN_W, 44, band);
   const char* big = ok ? "OK" : (a.drill ? "DRILL" : "SOS");
   c.setTextSize(3);
-  c.setTextColor(0xFFFF);
+  c.setTextColor(C_ON_FILL);
   c.setCursor(8, STATUS_H + 11);
   c.print(big);
   const int nx = 8 + (int)strlen(big) * 18 + 12;
@@ -667,8 +667,8 @@ void SosAlertScreen::drawDetail(Alert& a) {
     const int x = btnX(b);
     c.fillRoundRect(x, SA_BTN_Y, SA_BTN_W, SA_BTN_H, 5, COL[b]);
     if (b == s_btn) {
-      c.drawRoundRect(x, SA_BTN_Y, SA_BTN_W, SA_BTN_H, 5, 0xFFFF);
-      c.drawRoundRect(x + 1, SA_BTN_Y + 1, SA_BTN_W - 2, SA_BTN_H - 2, 4, 0xFFFF);
+      c.drawRoundRect(x, SA_BTN_Y, SA_BTN_W, SA_BTN_H, 5, C_HILITE);
+      c.drawRoundRect(x + 1, SA_BTN_Y + 1, SA_BTN_W - 2, SA_BTN_H - 2, 4, C_HILITE);
     }
     c.setTextColor(b == B_MAP && !a.has_pos ? C_FG_FAINT : (b == B_CLOSE ? C_FG : 0x0000));
     c.setCursor(x + (SA_BTN_W - (int)strlen(LBL[b]) * 6) / 2, SA_BTN_Y + 8);

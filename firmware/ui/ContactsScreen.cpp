@@ -20,10 +20,12 @@
  * the sort / show choice and the clean-up live in ui.cprefs (ContactPrefs).
  */
 
-#define ROW_H     24
+// Row: name line + path/age line, taller at Large / Huge text (24 at Normal)
+static int rowH() { return 8 + 8 * txtList() + 8 * txtSub(); }
+#define ROW_H     (rowH())
 #define FILT_H    18
 #define LIST_TOP  (STATUS_H + 1 + FILT_H)
-#define VISIBLE   ((SCREEN_H - LIST_TOP) / ROW_H)   // 8 rows; the 11 px under them hold the key hint
+#define VISIBLE   ((SCREEN_H - LIST_TOP - 11) / ROW_H)   // 8 rows at Normal; the 11 px under them hold the key hint
 #define HINT_Y    (SCREEN_H - 9)
 #define CHIP_X    (SCREEN_W - 92)   // filter row: the sort / show chip, a tap opens the list menu
 #define MENU_ROW  16
@@ -365,17 +367,23 @@ void ContactsScreen::drawRow(int fi, int y, bool sel) {
             ct.type == ADV_TYPE_SENSOR   ? "S" : "");
   }
 
+  const int ls = txtList(), ss = txtSub();      // name line, second line text size
+  const int iy = y + 3 + 8 * ls + 2;            // second line (y + 13 at Normal)
   int nx = 24;
   const bool fav = ContactPrefs::isFav(ct);
   if (fav) {
-    drawStar(c, 29, y + 6, 5, C_YELLOW);
+    drawStar(c, 29, y + 2 + 4 * ls, 5, C_YELLOW);
     nx = 37;
   }
   c.setTextColor(sel ? C_FG : C_FG_DIM);
   char nm[72];
-  Emo::fit(nm, sizeof(nm), ui.cprefs.displayName(ct), (fav ? 23 : 25) * 6);   // UTF-8: emoji names draw
+  // UTF-8: emoji names draw. Bigger text: the markers move to the second line.
+  Emo::fit(nm, sizeof(nm), ui.cprefs.displayName(ct),
+           ls == 1 ? (fav ? 23 : 25) * 6 : SCREEN_W - nx - 10, ls);
   c.setCursor(nx, y + 3);
+  c.setTextSize(ls);
   c.print(nm);
+  c.setTextSize(1);
 
   char info[56];
   char ago[8];
@@ -402,18 +410,28 @@ void ContactsScreen::drawRow(int fi, int y, bool sel) {
     snprintf(info + l, sizeof(info) - l, "  %s", d);
   }
   c.setTextColor(C_FG_FAINT);
-  c.setCursor(24, y + 13);
-  c.print(info);
+  c.setCursor(24, iy);
+  c.setTextSize(ss);
+  if (ss > 1) {                                  // keep clear of the markers
+    char sh[56];
+    ellipsize(sh, (SCREEN_W - 24 - 70) / (6 * ss) + 1, info);
+    c.print(sh);
+  } else {
+    c.print(info);
+  }
+  c.setTextSize(1);
 
+  // markers: mid-row at Normal, on the second line when the name is big
+  const int my = ls == 1 ? y + 8 : iy + 4 * (ss - 1);
   if (ui.contactBlocked(ct.id.pub_key)) {   // #6
     c.setTextColor(C_RED);
-    c.setCursor(SCREEN_W - 20 - 8 * 6, y + 8);
+    c.setCursor(SCREEN_W - 20 - 8 * 6, my);
     c.print("blocked");
   }
 
   if (ct.gps_lat || ct.gps_lon) {
     c.setTextColor(C_GREEN);
-    c.setCursor(SCREEN_W - 20, y + 8);
+    c.setCursor(SCREEN_W - 20, my);
     c.print("*");
   }
 }
@@ -919,19 +937,30 @@ void ContactsScreen::drawDetails() {
   c.setTextSize(1);
   y += 24;
 
-  const int vx = 86;
-  auto line = [&](const char* label, const char* value, uint16_t col) {
+  // values follow the text size (2x at Large / Huge, cut to the screen);
+  // the public key stays 1x
+  const int vx = 86, vs = txtList();
+  auto line = [&](const char* label, const char* value, uint16_t col, bool small = false) {
+    const int ts = small ? 1 : vs;
     c.setTextColor(C_FG_FAINT);
-    c.setCursor(8, y);
+    c.setCursor(8, y + 4 * (ts - 1));
     c.print(label);
     c.setTextColor(col);
     c.setCursor(vx, y);
-    c.print(value);
-    y += 13;
+    c.setTextSize(ts);
+    if (ts > 1) {
+      char v[72];
+      Emo::fit(v, sizeof(v), value, SCREEN_W - vx - 4, ts);
+      c.print(v);
+    } else {
+      c.print(value);
+    }
+    c.setTextSize(1);
+    y += 5 + 8 * ts;                            // 13 at Normal
   };
 
   Emo::fit(buf, sizeof(buf), ct->name[0] ? ct->name : "?", 37 * 6);
-  line("Advertised", buf, C_FG_DIM);
+  line("Advertised", ct->name[0] ? (vs > 1 ? ct->name : buf) : "?", C_FG_DIM);
   const char* nk = ui.cprefs.nick(ct->id.pub_key);
   if (nk) line("Nickname", nk, C_FG);
   else    line("Nickname", "-", C_FG_FAINT);
@@ -966,8 +995,8 @@ void ContactsScreen::drawDetails() {
   char half[PUB_KEY_SIZE + 1];
   memcpy(half, hex, PUB_KEY_SIZE);
   half[PUB_KEY_SIZE] = 0;
-  line("Public key", half, C_FG_DIM);
-  line("", hex + PUB_KEY_SIZE, C_FG_DIM);
+  line("Public key", half, C_FG_DIM, true);
+  line("", hex + PUB_KEY_SIZE, C_FG_DIM, true);
 
   c.setTextColor(C_FG_FAINT);
   c.setCursor(8, SCREEN_H - 11);

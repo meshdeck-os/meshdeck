@@ -8,25 +8,26 @@
 #define MENU_FILE  "/meshdeck_menu.bin"
 #define MENU_MAGIC 0x314D444DUL   // "MDM1" - customizable home menu (#10)
 
-struct AppDef { const char* label; ScreenId scr; uint16_t color; char glyph; bool disc; };
+// color points at a palette entry (Theme.h), so tiles follow the theme
+struct AppDef { const char* label; ScreenId scr; const uint16_t* color; char glyph; bool disc; };
 static const AppDef APPS[] = {
-  { "Chat",      SCR_CHAT,      C_ACCENT, 'C', false },
-  { "Contacts",  SCR_CONTACTS,  C_GREEN,  '@', false },
-  { "Discover",  SCR_LASTHEARD, C_CYAN,   '*', true  },   // advert + jump to Heard
-  { "Heard",     SCR_LASTHEARD, C_YELLOW, 'H', false },
-  { "Repeaters", SCR_REPEATERS, C_ORANGE, 'R', false },
-  { "Map",       SCR_MAP,       C_CYAN,   'M', false },
-  { "NewMaps",   SCR_NEWMAPS,   C_GREEN,  'N', false },   // OSM multi-layer vector
-  { "Radio",     SCR_DIAG,      C_GREEN,  'i', false },   // diagnostics
-  { "Trace",     SCR_TRACE,     C_PURPLE, 'T', false },
-  { "Noise",     SCR_NOISE,     C_PINK,   '~', false },
-  { "Terminal",  SCR_TERMINAL,  C_FG,     '>', false },
-  { "SOS",       SCR_SOS,       C_RED,    '!', false },
-  { "Settings",  SCR_SETTINGS,  C_FG_DIM, 'S', false },
-  { "WiFi",      SCR_WIFI,      C_ACCENT, 'W', false },
-  { "Channels",  SCR_CHANNELS,  C_ORANGE, '#', false },
-  { "Files",     SCR_FILES,     C_CYAN,   'F', false },   // SD card files (roadmap 36)
-  { "Quick",     SCR_QUICK,     C_YELLOW, 'Q', false },   // Quick panel (#19)
+  { "Chat",      SCR_CHAT,      &C_ACCENT, 'C', false },
+  { "Contacts",  SCR_CONTACTS,  &C_GREEN,  '@', false },
+  { "Discover",  SCR_LASTHEARD, &C_CYAN,   '*', true  },   // advert + jump to Heard
+  { "Heard",     SCR_LASTHEARD, &C_YELLOW, 'H', false },
+  { "Repeaters", SCR_REPEATERS, &C_ORANGE, 'R', false },
+  { "Map",       SCR_MAP,       &C_CYAN,   'M', false },
+  { "NewMaps",   SCR_NEWMAPS,   &C_GREEN,  'N', false },   // OSM multi-layer vector
+  { "Radio",     SCR_DIAG,      &C_GREEN,  'i', false },   // diagnostics
+  { "Trace",     SCR_TRACE,     &C_PURPLE, 'T', false },
+  { "Noise",     SCR_NOISE,     &C_PINK,   '~', false },
+  { "Terminal",  SCR_TERMINAL,  &C_FG,     '>', false },
+  { "SOS",       SCR_SOS,       &C_RED,    '!', false },
+  { "Settings",  SCR_SETTINGS,  &C_FG_DIM, 'S', false },
+  { "WiFi",      SCR_WIFI,      &C_ACCENT, 'W', false },
+  { "Channels",  SCR_CHANNELS,  &C_ORANGE, '#', false },
+  { "Files",     SCR_FILES,     &C_CYAN,   'F', false },   // SD card files (roadmap 36)
+  { "Quick",     SCR_QUICK,     &C_YELLOW, 'Q', false },   // Quick panel (#19)
 };
 #define N_APPS ((int)(sizeof(APPS) / sizeof(APPS[0])))
 
@@ -379,25 +380,29 @@ void HomeScreen::draw() {
     bool grabbed = _edit && _grab == slot;
     const int tile_h = CELL_H - 4;
     c.fillRoundRect(gx, gy, CELL_W - 8, tile_h, 5, sel ? C_BG_RAISED : C_BG_ALT);
-    if (sel) c.drawRoundRect(gx, gy, CELL_W - 8, tile_h, 5, grabbed ? C_YELLOW : APPS[a].color);
+    if (sel) c.drawRoundRect(gx, gy, CELL_W - 8, tile_h, 5, grabbed ? C_YELLOW : *APPS[a].color);
     // glyph badge (slightly smaller so CELL_H=27 still looks balanced)
-    c.fillRoundRect(gx + 5, gy + 3, 18, 18, 4, APPS[a].color);
+    c.fillRoundRect(gx + 5, gy + 3, 18, 18, 4, *APPS[a].color);
     c.setTextSize(2);
     c.setTextColor(C_BG);
     c.setCursor(gx + 8, gy + 5);
     c.write(APPS[a].glyph);
-    c.setTextSize(1);
+    // Large / Huge text: double-height labels (a 3-wide grid has no room
+    // for double width)
+    const bool tall = txtList() > 1;
+    c.setTextSize(1, tall ? 2 : 1);
     c.setTextColor(sel ? C_FG : C_FG_DIM);
-    c.setCursor(gx + 28, gy + 9);
+    c.setCursor(gx + 28, tall ? gy + 4 : gy + 9);
     c.print(APPS[a].label);
+    c.setTextSize(1);
     if (!_edit && tileLetter(a))   // underline = press this letter (#31)
-      c.drawFastHLine(gx + 28, gy + 18, 5, APPS[a].color);
+      c.drawFastHLine(gx + 28, tall ? gy + 21 : gy + 18, 5, *APPS[a].color);
     // unread badge on chat
     if (!_edit && APPS[a].scr == SCR_CHAT) {
       int u = ui.unreadBadgeCount();
       if (u > 0) {
         c.fillCircle(gx + CELL_W - 16, gy + 8, 6, C_RED);
-        c.setTextColor(0xFFFF);
+        c.setTextColor(C_ON_FILL);
         c.setCursor(gx + CELL_W - 16 - (u > 9 ? 6 : 3), gy + 5);
         c.print(u > 99 ? 99 : u);
       }
@@ -550,7 +555,9 @@ void HomeScreen::enter() {
 // ---------------------------------------------------------------- All apps (#28)
 
 #define AL_Y      (STATUS_H + 3)
-#define AL_RH     22
+// row height follows the text size (22 at Normal)
+static int alRowH() { return 14 + 8 * txtList(); }
+#define AL_RH     (alRowH())
 #define AL_ROWS   ((SCREEN_H - AL_Y - 14) / AL_RH)
 #define AL_TOG_W  76
 #define AL_TOG_X  (SCREEN_W - AL_TOG_W - 10)
@@ -605,16 +612,18 @@ void AppsScreen::draw() {
     int y = AL_Y + r * AL_RH;
     bool sel = row == _sel, home = !g_off[a];
     c.fillRoundRect(6, y, SCREEN_W - 12, AL_RH - 3, 4, sel ? C_BG_RAISED : C_BG);
-    if (sel) c.drawRoundRect(6, y, SCREEN_W - 12, AL_RH - 3, 4, APPS[a].color);
-    c.fillRoundRect(12, y + 1, 17, 17, 4, APPS[a].color);
+    if (sel) c.drawRoundRect(6, y, SCREEN_W - 12, AL_RH - 3, 4, *APPS[a].color);
+    const int ls = txtList(), dy = 4 * (ls - 1);   // centre in a taller row
+    c.fillRoundRect(12, y + 1 + dy, 17, 17, 4, *APPS[a].color);
     c.setTextSize(2);
     c.setTextColor(C_BG);
-    c.setCursor(15, y + 2);
+    c.setCursor(15, y + 2 + dy);
     c.write(APPS[a].glyph);
-    c.setTextSize(1);
+    c.setTextSize(ls);
     c.setTextColor(sel ? C_FG : C_FG_DIM);
-    c.setCursor(38, y + 6);
+    c.setCursor(38, y + 6);                  // centred at any size
     c.print(APPS[a].label);
+    c.setTextSize(1);
     // on-Home toggle
     int ty = y + 2, th = AL_RH - 7;
     if (home) {
