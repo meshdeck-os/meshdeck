@@ -18,12 +18,9 @@
 #define CMP_W      (SCREEN_W - CMP_X - 8 - 26)
 #define CNT_WARN   20       // counter turns yellow at this many bytes left
 
-// quick canned messages - open with a click on an empty compose bar
-static const char* CANNED[] = {
-  "On my way", "OK", "Received", "Yes", "No",
-  "At location", "Call me", "SOS - need help",
-};
-#define N_CANNED 8
+// quick canned messages - open with a click on an empty compose bar. The
+// texts can be changed (picker: e = edit) and live in QuickReplies.cpp.
+#define N_CANNED QR_SLOTS
 
 // One clipboard for all chats: Message info > c copies, Quick messages > Paste
 // puts it back in the message box (to resend a message nobody repeated, or to
@@ -926,14 +923,78 @@ void ChatScreen::drawCanned() {
       ellipsize(p, sizeof(p), tmp);
       c.setTextColor(s ? C_FG : C_GREEN);
     } else {
-      ellipsize(p, sizeof(p), CANNED[i - off]);
+      ellipsize(p, sizeof(p), QuickReplies::get(i - off));
       c.setTextColor(s ? C_FG : C_FG_DIM);
     }
     c.print(p);
   }
   c.setTextColor(C_FG_FAINT);
   c.setCursor(8, SCREEN_H - 12);
-  c.print(off ? "enter=send (Paste: to box)  v=paste  back" : "enter=send  back=close");
+  c.print(off ? "enter=send (Paste: to box)  v=paste  e=edit" : "enter=send  e=edit  back=close");
+}
+
+// ---- quick message editor: Quick messages > e ----
+#define QE_BOX_Y  (STATUS_H + 30)
+#define QE_BOX_H  24
+#define QE_TEXT_X 18
+#define QE_TEXT_W (SCREEN_W - 2 * QE_TEXT_X - 6)
+
+void ChatScreen::openQuickEdit(int row) {
+  const int slot = row - (cannedRows() - N_CANNED);
+  if (slot < 0 || slot >= N_CANNED) { ui.toast("Pick a quick message to edit", C_YELLOW); return; }
+  _qe_slot = slot;
+  _qview = 0;
+  LineEdit ed{_qedit, (int)sizeof(_qedit), _qlen, _qcur, _qview};
+  ed.set(QuickReplies::get(slot));
+  _canned = -1;
+  _overlay = OV_QEDIT;
+}
+
+void ChatScreen::saveQuickEdit() {
+  if (_qe_slot < 0) { _overlay = OV_NONE; return; }
+  _qedit[_qlen] = 0;
+  QuickReplies::set(_qe_slot, _qedit);
+  ui.toast(QuickReplies::isCustom(_qe_slot) ? "Quick message saved" : "Built-in text restored", C_GREEN);
+  _overlay = OV_NONE;
+  _canned = _qe_slot + (cannedRows() - N_CANNED);   // back to the list, on that row
+  _qe_slot = -1;
+}
+
+void ChatScreen::drawQuickEdit() {
+  GFXcanvas16& c = ui.cv();
+  c.fillScreen(C_BG);
+  ui.drawStatusBar("Edit quick message");
+  c.setTextSize(1);
+  char line[64];
+  snprintf(line, sizeof(line), "Quick message %d of %d", _qe_slot + 1, N_CANNED);
+  c.setTextColor(C_FG_DIM);
+  c.setCursor(QE_TEXT_X - 6, STATUS_H + 14);
+  c.print(line);
+
+  c.fillRoundRect(QE_TEXT_X - 10, QE_BOX_Y, SCREEN_W - 2 * (QE_TEXT_X - 10), QE_BOX_H, 4, C_BG_RAISED);
+  c.drawRoundRect(QE_TEXT_X - 10, QE_BOX_Y, SCREEN_W - 2 * (QE_TEXT_X - 10), QE_BOX_H, 4, C_ACCENT);
+  LineEdit ed{_qedit, (int)sizeof(_qedit), _qlen, _qcur, _qview};
+  ed.draw(c, QE_TEXT_X, QE_BOX_Y + 8, QE_TEXT_W, C_FG, C_ACCENT, C_FG_FAINT, true);
+
+  const int left = QR_LEN - 1 - _qlen;
+  snprintf(line, sizeof(line), "%d bytes left", left);
+  c.setTextColor(left <= 8 ? C_YELLOW : C_FG_FAINT);
+  c.setCursor(SCREEN_W - QE_TEXT_X + 4 - (int)strlen(line) * 6, QE_BOX_Y + QE_BOX_H + 6);
+  c.print(line);
+
+  char b[(SCREEN_W - 2 * QE_TEXT_X) / 6 + 1], tmp[QR_LEN + 12];
+  snprintf(tmp, sizeof(tmp), "Built-in: %s", QuickReplies::builtin(_qe_slot));
+  ellipsize(b, sizeof(b), tmp);
+  c.setTextColor(C_FG_FAINT);
+  c.setCursor(QE_TEXT_X - 6, QE_BOX_Y + QE_BOX_H + 26);
+  c.print(b);
+  c.setCursor(QE_TEXT_X - 6, QE_BOX_Y + QE_BOX_H + 40);
+  c.print("Save it empty to go back to the built-in text.");
+  c.setCursor(QE_TEXT_X - 6, QE_BOX_Y + QE_BOX_H + 54);
+  c.print("Trackball left/right moves the cursor.");
+
+  c.setCursor(8, SCREEN_H - 12);
+  c.print("enter=save  shift+$=clear  back=cancel");
 }
 
 void ChatScreen::drawMsgInfo() {
@@ -1703,6 +1764,10 @@ void ChatScreen::draw() {
     drawDeleteConfirm();
     return;
   }
+  if (_overlay == OV_QEDIT) {
+    drawQuickEdit();
+    return;
+  }
   if (_canned >= 0) {
     drawCanned();      // Quick messages as exclusive screen too
     return;
@@ -2064,7 +2129,9 @@ void ChatScreen::sendCanned(int i) {
   _canned = -1;
   DeckThread* t = cur();
   if (!t || i < 0 || i >= N_CANNED) return;
-  const char* txt = CANNED[i];
+  char txt[QR_LEN];                        // QR_LEN is well inside every chat's limit
+  StrHelper::strncpy(txt, QuickReplies::get(i), sizeof(txt));
+  if (!txt[0]) return;
   const bool ok = t->kind == TK_CHANNEL ? ui.sendChannel(t->channel_idx, txt)
                                         : ui.sendDM(t->pub_prefix, txt);
   if (ok) {
@@ -2092,6 +2159,22 @@ bool ChatScreen::key(uint8_t k) {
       return true;
     }
     return true;  // swallow keys while dialog open
+  }
+  if (_overlay == OV_QEDIT) {
+    LineEdit ed{_qedit, (int)sizeof(_qedit), _qlen, _qcur, _qview};
+    if (k == 0x0D) { saveQuickEdit(); return true; }
+    if (k == 0x1B) { _overlay = OV_NONE; _canned = _qe_slot + (cannedRows() - N_CANNED); return true; }
+    if (k == 0x08 || k == 0x7F) {
+      if (_qlen == 0) { _overlay = OV_NONE; _canned = _qe_slot + (cannedRows() - N_CANNED); return true; }
+      ed.backspace();
+      return true;
+    }
+    if (k == 0x04) { ed.clear(); return true; }   // Shift + $, as in the message box
+    if (k >= 32 && k < 127) {
+      const char ch = (char)k;
+      if (!ed.insert(&ch, 1, QR_LEN - 1)) ui.toast("Quick message full", C_YELLOW);
+    }
+    return true;
   }
   if (_overlay == OV_MSG_INFO) {
     if (k == 't' || k == 'T') { infoTrace(); return true; }
@@ -2127,6 +2210,7 @@ bool ChatScreen::key(uint8_t k) {
     if (k >= '1' && k <= '0' + N_CANNED) { sendCanned(k - '1'); return true; }
     if (k == 0x0D) { pickCanned(_canned); return true; }
     if ((k == 'v' || k == 'V') && g_clip[0]) { pickCanned(0); return true; }
+    if (k == 'e' || k == 'E') { openQuickEdit(_canned); return true; }
     _canned = -1;   // any other key closes the picker
     return true;
   }
@@ -2177,6 +2261,14 @@ bool ChatScreen::nav(NavEvent e) {
   if (_add_dlg != SHARE_NONE) {
     if (e == NAV_SELECT) { confirmAddShare(); return true; }
     if (e == NAV_BACK || e == NAV_LEFT) { _add_dlg = SHARE_NONE; return true; }
+    return true;
+  }
+  if (_overlay == OV_QEDIT) {
+    LineEdit ed{_qedit, (int)sizeof(_qedit), _qlen, _qcur, _qview};
+    if (e == NAV_LEFT)   { ed.left(); return true; }
+    if (e == NAV_RIGHT)  { ed.right(); return true; }
+    if (e == NAV_SELECT) { saveQuickEdit(); return true; }
+    if (e == NAV_BACK)   { _overlay = OV_NONE; _canned = _qe_slot + (cannedRows() - N_CANNED); return true; }
     return true;
   }
   if (_overlay == OV_MSG_INFO) {
@@ -2256,6 +2348,13 @@ bool ChatScreen::touch(const TouchEvent& e) {
     // Tap outside cancels
     if (e.x < bx || e.x > bx + bw || e.y < by || e.y > by + bh)
       _add_dlg = SHARE_NONE;
+    return true;
+  }
+
+  // ---- quick message editor: a tap in the box moves the cursor ----
+  if (_overlay == OV_QEDIT) {
+    if (e.kind == TouchEvent::TAP && e.y >= QE_BOX_Y && e.y < QE_BOX_Y + QE_BOX_H)
+      _qcur = LineEdit{_qedit, (int)sizeof(_qedit), _qlen, _qcur, _qview}.hit(QE_TEXT_X, e.x);
     return true;
   }
 
