@@ -63,6 +63,9 @@ public:
   // Keyboard backlight (LilyGo keyboard firmware, I2C 0x55). 0 = off. Also sets
   // the level Alt+B turns on. Switched off while the display sleeps.
   void setKbLight(uint8_t duty_0_255);
+  // Light the keys at duty now without changing the chosen level or the Alt+B
+  // level (Find my T-Deck flashing). -1 = back to the chosen level.
+  void kbLightOverride(int duty);
 
   // -- input --
   uint8_t readKey();                        // 0 = none, else ASCII (0x0D enter, 0x08 bksp)
@@ -92,6 +95,7 @@ public:
   bool soundOn() const { return _snd_on; }
   uint8_t volume() const { return _snd_vol; }
   void beep(uint16_t freq, uint16_t ms);    // blocking, short; honors Sound setting
+  void alarmTone(uint16_t freq, uint16_t ms);  // blocking; full volume even with Sounds off (Find my T-Deck)
   void chimeMessage();                      // incoming message; honors Sound
   void chimeBoot();                         // no-op (boot stays quiet)
   void chimeError();                        // honors Sound

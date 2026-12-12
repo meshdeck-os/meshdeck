@@ -7,6 +7,7 @@
 #include "SosAlerts.h"
 #include "Notify.h"
 #include "Display.h"
+#include "Find.h"
 #include <helpers/TxtDataHelpers.h>
 #include <string.h>
 
@@ -14,7 +15,7 @@ enum SetItem : int {
   SI_NAME = 0, SI_FREQ, SI_SF, SI_BW, SI_CR, SI_PATHMODE, SI_POWER, SI_PRESET,
   SI_DISPLAY,
   SI_BRIGHT, SI_KBLIGHT, SI_TIMEOUT, SI_TZ, SI_ALWAYS, SI_LOCK, SI_LOCKPIN, SI_SOUND, SI_VOL, SI_QUIET, SI_NOTIFY,
-  SI_FLIP, SI_TOUCHMAP, SI_TBSPEED, SI_ADVINT, SI_ADVMOVE, SI_SOSEN, SI_SOSFMT, SI_SOSSTOP, SI_SOSALERT, SI_PWRSAVE, SI_BATTERY, SI_BIGTEXT,
+  SI_FLIP, SI_TOUCHMAP, SI_TBSPEED, SI_ADVINT, SI_ADVMOVE, SI_SOSEN, SI_SOSFMT, SI_SOSSTOP, SI_SOSALERT, SI_FINDCODE, SI_PWRSAVE, SI_BATTERY, SI_BIGTEXT,
   SI_GPS, SI_GPSINFO, SI_WIFISSID, SI_WIFIPASS, SI_WIFI, SI_LOCPOL, SI_MANLAT, SI_MANLON, SI_AUTOADD, SI_CTCLEAN,
   SI_TELBASE, SI_TELLOC, SI_TELENV,
   SI_DMRETRY, SI_ROOMTRIES,
@@ -26,7 +27,7 @@ static const char* LABELS[SI_COUNT] = {
   "Node name", "Frequency (MHz)", "Spreading factor", "Bandwidth (kHz)", "Coding rate", "Path mode", "TX power (dBm)", "Radio preset setup",
   "Display (theme, text size)",
   "Brightness", "Keyboard light", "Screen timeout (s)", "Time zone", "Always-on clock", "Lock screen", "Lock PIN", "Sounds", "Volume", "Quiet now", "Notifications",
-  "Flip display", "Touch mapping", "Trackball speed", "Auto-advert (min)", "Advert on move (m)", "SOS beacon", "SOS format", "SOS auto-stop", "SOS alerts", "Power saver", "Battery", "Large chat text",
+  "Flip display", "Touch mapping", "Trackball speed", "Auto-advert (min)", "Advert on move (m)", "SOS beacon", "SOS format", "SOS auto-stop", "SOS alerts", "Find code word", "Power saver", "Battery", "Large chat text",
   "GPS module", "GPS info", "WiFi network (SSID)", "WiFi password", "WiFi connect", "Share location in advert", "Manual latitude", "Manual longitude", "Auto-add contacts", "Remove contacts not heard",
   "Share battery with", "Share position with", "Share sensors with",
   "DM retries", "Room auto-login tries",
@@ -129,7 +130,7 @@ static bool isSubMenuItem(int i) {
 
 static bool isTextItem(int i) {
   return i == SI_NAME || i == SI_FREQ || i == SI_MANLAT || i == SI_MANLON ||
-         i == SI_WIFISSID || i == SI_WIFIPASS;
+         i == SI_WIFISSID || i == SI_WIFIPASS || i == SI_FINDCODE;
 }
 
 // rows whose value steps up/down with left/right (not plain on/off toggles)
@@ -263,6 +264,7 @@ void SettingsScreen::draw() {
       case SI_GPSINFO: strcpy(v, ">"); break;
       case SI_WIFISSID: ellipsize(v, 18, ui.wifiSsid()[0] ? ui.wifiSsid() : "(not set)"); break;
       case SI_WIFIPASS: strcpy(v, ui.wifiPass()[0] ? "****" : "(none)"); break;
+      case SI_FINDCODE: strcpy(v, Find::cfg.code[0] ? "****" : "off"); break;
       case SI_WIFI: { int ws = ui.wifiState(); strcpy(v, ws == 2 ? "connected" : ws == 1 ? "connecting" : "off"); break; }
       case SI_DLMAP:   strcpy(v, ">"); break;
       case SI_SDPREP:  strcpy(v, ">"); break;
@@ -355,6 +357,7 @@ void SettingsScreen::draw() {
   else if (item == SI_NOTIFY) c.print("mentions, tones, wake, quiet hours");
   else if (item == SI_DISPLAY) c.print("Sunlight / Night theme, Large / Huge text");
   else if (item == SI_SOSALERT) c.print("alarm + full screen for an incoming SOS");
+  else if (item == SI_FINDCODE) c.print("DM this word to sound an alarm; blank=off");
   else if (item == SI_SOSFMT) c.print("MECP: codes MECP apps read, then the text");
   else if (item == SI_SOSSTOP) c.print("L/R=change  beacon sends every 2 min");
   else if (_touch_hint) {
@@ -631,6 +634,11 @@ void SettingsScreen::select() {
       StrHelper::strncpy(_edit, ui.wifiPass(), sizeof(_edit));
       _elen = strlen(_edit);
       break;
+    case SI_FINDCODE:
+      _editing = true;
+      StrHelper::strncpy(_edit, Find::cfg.code, sizeof(_edit));
+      _elen = strlen(_edit);
+      break;
     case SI_WIFI:
       if (ui.wifiState() == 0) ui.wifiConnect(); else ui.wifiOff();
       break;
@@ -734,6 +742,27 @@ void SettingsScreen::applyEdit() {
       ui.saveWifi();
       ui.toast("WiFi password saved");
       break;
+    case SI_FINDCODE: {
+      // trim spaces; blank turns Find by DM off, short words are refused
+      char* w = _edit;
+      while (*w == ' ') w++;
+      int n = strlen(w);
+      while (n && w[n - 1] == ' ') w[--n] = 0;
+      if (n == 0) {
+        Find::cfg.code[0] = 0;
+        Find::saveCfg();
+        ui.toast("Find by DM off", C_YELLOW);
+      } else if (n < FIND_CODE_MIN) {
+        ui.toast("Use 4 or more letters", C_RED);
+      } else if (n >= FIND_CODE_LEN) {
+        ui.toast("Too long (max 23)", C_RED);
+      } else {
+        StrHelper::strncpy(Find::cfg.code, w, sizeof(Find::cfg.code));
+        Find::saveCfg();
+        ui.toast("Find code word saved", C_GREEN);
+      }
+      break;
+    }
   }
   _editing = false;
 }

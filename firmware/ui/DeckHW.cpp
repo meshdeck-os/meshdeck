@@ -228,6 +228,11 @@ void DeckHW::setKbLight(uint8_t duty) {
   if (millis() < 20000) { _kb_resend = 4; _kb_resend_at = millis() + 1500; }
 }
 
+void DeckHW::kbLightOverride(int duty) {
+  if (!_kb_present) return;
+  kbWrite(KB_CMD_LIGHT, duty < 0 ? (_disp_on ? _kb_duty : 0) : (uint8_t)duty);
+}
+
 void DeckHW::displayOff() {
   if (_disp_on) {
     if (_kb_duty) kbWrite(KB_CMD_LIGHT, 0);   // don't leave the keys lit all night
@@ -617,6 +622,15 @@ void DeckHW::i2sTone(uint16_t freq, uint16_t ms) {
 
 // All UI tones go through i2sTone(), which no-ops when Sound is off or volume is 0.
 void DeckHW::beep(uint16_t f, uint16_t ms) { i2sTone(f, ms); }
+void DeckHW::alarmTone(uint16_t f, uint16_t ms) {
+  const bool on = _snd_on;
+  const uint8_t vol = _snd_vol;
+  _snd_on = true;
+  _snd_vol = 10;
+  i2sTone(f, ms);
+  _snd_on = on;
+  _snd_vol = vol;
+}
 void DeckHW::chimeMessage() {
   if (!_snd_on || _snd_vol == 0) return;
   i2sTone(1319, 60);
