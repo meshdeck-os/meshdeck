@@ -1,5 +1,6 @@
 #include "AllScreens.h"
 #include "LineEdit.h"
+#include "MuteList.h"
 #include "../MyMesh.h"
 #include <helpers/TxtDataHelpers.h>
 #include <helpers/AdvertDataHelpers.h>
@@ -444,6 +445,61 @@ int ChatScreen::insertCompose(const char* s, int n, bool toast_if_cut) {
     ui.toast(msg, C_YELLOW);
   }
   return got;
+}
+
+// The sender's name as their node calls itself, for a mention. A chat line
+// keeps only the first 15 characters, ASCII-cleaned, so look for the full
+// name: the DM contact, else a contact or a heard advert with that short name.
+bool ChatScreen::senderFullName(DeckThread* t, DeckMsg* m, char* out, size_t sz) {
+  out[0] = 0;
+  if (!t || !m || (m->flags & MF_OUT) || !m->sender[0]) return false;
+  if (t->kind == TK_CONTACT) {
+    ContactInfo* c = ui.contactByPrefix(t->pub_prefix);
+    if (c && c->type != ADV_TYPE_ROOM && c->name[0]) {   // room posts name their author
+      StrHelper::strncpy(out, c->name, sz);
+      return true;
+    }
+  }
+  char key[MD_SENDER_LEN];
+  if (ui.mesh) {
+    const int n = ui.mesh->getNumContacts();
+    for (int i = 0; i < n; i++) {
+      ContactInfo ct;
+      if (!ui.mesh->getContactByIdx(i, ct)) continue;
+      MuteList::senderKey(key, sizeof(key), ct.name);
+      if (key[0] && strcmp(key, m->sender) == 0) { StrHelper::strncpy(out, ct.name, sz); return true; }
+    }
+  }
+  for (int i = 0; i < ui.heardCount(); i++) {
+    const HeardEntry* e = ui.heardAt(i);
+    if (!e) continue;
+    MuteList::senderKey(key, sizeof(key), e->name);
+    if (key[0] && strcmp(key, m->sender) == 0) { StrHelper::strncpy(out, e->name, sz); return true; }
+  }
+  StrHelper::strncpy(out, m->sender, sz);
+  return true;
+}
+
+// "@[Name] " for the sender of message msg_idx: the mention form of the
+// MeshCore phone app, so its users see who is answered. at_start (Reply): put
+// it at the front of the message (once) with the cursor at the end; else
+// (tap on a bubble) insert it at the cursor.
+void ChatScreen::insertMention(int msg_idx, bool at_start) {
+  DeckThread* t = cur();
+  DeckMsg* m = t ? ui.store.msgAt(t, msg_idx) : nullptr;
+  char name[40];
+  if (!senderFullName(t, m, name, sizeof(name))) {
+    ui.toast("No name to reply to", C_YELLOW);
+    return;
+  }
+  char tag[48];
+  const int n = snprintf(tag, sizeof(tag), "@[%s] ", name);
+  if (n <= 0 || n >= (int)sizeof(tag)) return;
+  if (at_start && _clen >= n && strncmp(_compose, tag, n) == 0) { _cur = _clen; return; }
+  if (_clen + n > composeLimit()) { ui.toast("No room for the mention", C_YELLOW); return; }
+  if (at_start) _cur = 0;
+  insertCompose(tag, n, false);
+  if (at_start) _cur = _clen;
 }
 
 void ChatScreen::tick1s() {
@@ -1223,7 +1279,8 @@ void ChatScreen::drawMsgInfo() {
   }
   c.setTextColor(C_FG_FAINT);
   c.setCursor(8, SCREEN_H - 11);
-  c.print("up/down=other msgs  c=copy  back=close");
+  c.print(out ? "up/down=other msgs  c=copy  back=close"
+              : "up/down=other msgs  c=copy  r=reply  back=close");
 }
 
 void ChatScreen::drawContactPicker() {
@@ -1552,16 +1609,56 @@ struct BubbleLayout {
   char name[18];      // truncated, ASCII-safe sender
   char sig[24];       // hops + SNR on the name row
   char rep[6];        // "x3" for collapsed repeats (#6)
+  char quote[36];     // "Name: text" of the message a reply answers ("" = none)
   int  bub_w, text_max_w, bub_h;
 };
 
 #define BUB_GAP   8     // px between bubbles
 #define DIV_EXTRA 14    // extra px taken by the "N new" divider
+#define QUOTE_H   11    // px of the quote line in a reply bubble
+#define QUOTE_IND 6     // quote text indent (after its bar)
+#define C_QUOTE_OUT RGB565(170, 195, 230)   // quote text on our own (blue) bubbles
+
+// A reply starts with "@[Name]", the mention form of the MeshCore phone app
+// (MeshDeck's Reply and tap-a-bubble write it too). Find what it answers: the
+// newest earlier message from Name in this chat, and give it as "Name: text"
+// for a dim quote line above the reply. Names are compared the way a chat line
+// stores them (first 15 bytes, ASCII-cleaned), which also covers "@[me]".
+static bool replyQuote(UITask& ui, DeckThread* t, int i, const DeckMsg* m, char* out, size_t sz) {
+  out[0] = 0;
+  if (!t || !m || (m->flags & MF_VOICE) || m->text[0] != '@' || m->text[1] != '[') return false;
+  const char* nm = m->text + 2;
+  const char* close = strchr(nm, ']');
+  if (!close || close == nm || close - nm > 40) return false;
+  char name[41];
+  memcpy(name, nm, close - nm);
+  name[close - nm] = 0;
+  char key[MD_SENDER_LEN];
+  MuteList::senderKey(key, sizeof(key), name);
+  if (!key[0]) return false;
+  for (int j = i - 1, n = 0; j >= 0 && n < 24; j--, n++) {
+    const DeckMsg* q = ui.store.msgAt(t, j);
+    if (!q || (q->flags & MF_VOICE) || !q->text[0] || strcmp(q->sender, key) != 0) continue;
+    if (!(q->flags & MF_OUT) && ui.mutes.senderBlocked(q->sender)) continue;   // hidden (#6)
+    const char* qt = q->text;
+    if (qt[0] == '@' && qt[1] == '[') {      // it was a reply too: skip its own "@[..] "
+      const char* e = strchr(qt + 2, ']');
+      if (e && e[1]) { qt = e + 1; while (*qt == ' ') qt++; }
+    }
+    char tmp[MD_SENDER_LEN + MD_TEXT_LEN + 4];
+    snprintf(tmp, sizeof(tmp), "%s: %s", q->sender, qt);
+    ellipsize(out, sz, tmp);
+    return true;
+  }
+  return false;
+}
+
 static int chatTextSize(UITask& ui) {
   return (ui.set.ui_flags & UIF_BIGTEXT) ? 2 : 1;   // Large chat text (#15)
 }
 
-static void layoutBubble(GFXcanvas16& c, const DeckMsg* m, int cs, BubbleLayout& L) {
+static void layoutBubble(UITask& ui, GFXcanvas16& c, DeckThread* t, int i, const DeckMsg* m, int cs,
+                         BubbleLayout& L) {
   L.out = (m->flags & MF_OUT) != 0;
   L.show_name = !L.out && m->sender[0];
 
@@ -1621,16 +1718,31 @@ static void layoutBubble(GFXcanvas16& c, const DeckMsg* m, int cs, BubbleLayout&
     if (want_w < name_row_w) want_w = name_row_w;
   }
 
+  // Reply: room for its quote line (cut to the widest bubble)
+  replyQuote(ui, t, i, m, L.quote, sizeof(L.quote));
+  if (L.quote[0]) {
+    int quote_w = 7 + QUOTE_IND + (int)strlen(L.quote) * 6 + 7;
+    if (want_w < quote_w) want_w = quote_w;
+  }
+
   if (want_w < bub_w) bub_w = want_w;
   if (bub_w < 40) bub_w = 40;
   if (bub_w > BUB_MAX_W) bub_w = BUB_MAX_W;
   L.bub_w = bub_w;
+  if (L.quote[0]) {
+    const size_t fit = (size_t)((bub_w - 14 - QUOTE_IND) / 6) + 1;
+    if (strlen(L.quote) >= fit && fit >= 4 && fit <= sizeof(L.quote)) {
+      char q[sizeof(L.quote)];
+      strcpy(q, L.quote);
+      ellipsize(L.quote, fit, q);
+    }
+  }
 
   L.text_max_w = bub_w - 14;
   const int text_h = measureRichTextHeight(c, L.text_max_w, m->text, cs);
   L.has_share = messageHasShare(m->text);
   // top pad 4 + text + bottom pad 4; name row + optional "tap to add" chip
-  int bub_h = text_h + 8 + (L.show_name ? 10 : 0) + (L.has_share ? 12 : 0);
+  int bub_h = text_h + 8 + (L.show_name ? 10 : 0) + (L.quote[0] ? QUOTE_H : 0) + (L.has_share ? 12 : 0);
   // Extra gap so wrapped last lines never kiss the next bubble
   if (bub_h < 18) bub_h = 18;
   L.bub_h = bub_h;
@@ -1650,7 +1762,7 @@ int ChatScreen::newestHeight(DeckThread* t, int n) {
     if (!m) continue;
     if (!(m->flags & MF_OUT) && ui.mutes.senderBlocked(m->sender)) continue;   // hidden (#6)
     BubbleLayout L;
-    layoutBubble(c, m, cs, L);
+    layoutBubble(ui, c, t, i, m, cs, L);
     // + the delivery line under our own bubbles, as draw() stacks it
     h += L.bub_h + deliverySubH(ui, t, m, i == newest_out) + BUB_GAP;
   }
@@ -1820,7 +1932,7 @@ void ChatScreen::draw() {
       // Blocked node (#6): hide lines received before the block too
       if (!(m->flags & MF_OUT) && ui.mutes.senderBlocked(m->sender)) continue;
       BubbleLayout L;
-      layoutBubble(c, m, cs, L);
+      layoutBubble(ui, c, t, i, m, cs, L);
       const bool out = L.out;
       const bool show_name = L.show_name;
       const char* namebuf = L.name;
@@ -1876,6 +1988,17 @@ void ChatScreen::draw() {
         c.print(sig);
 
         ty += 10;
+      }
+
+      // Reply: a dim line with the message it answers, behind a bar
+      if (L.quote[0]) {
+        const uint16_t qc = out ? C_QUOTE_OUT : C_FG_DIM;
+        c.drawFastVLine(bx + 7, ty - 1, 9, qc);
+        c.setTextSize(1);
+        c.setTextColor(qc);
+        c.setCursor(bx + 7 + QUOTE_IND, ty);
+        c.print(L.quote);
+        ty += QUOTE_H;
       }
 
       // Contact shares: draw body in accent so it looks tappable
@@ -2179,7 +2302,13 @@ bool ChatScreen::key(uint8_t k) {
   if (_overlay == OV_MSG_INFO) {
     if (k == 't' || k == 'T') { infoTrace(); return true; }
     if (k == 's' || k == 'S') { infoSave(); return true; }
-    if (k == 'r' || k == 'R') { infoResend(); return true; }
+    if (k == 'r' || k == 'R') {             // our failed message: resend; a received one: reply
+      if (infoCanResend()) { infoResend(); return true; }
+      DeckThread* t = cur();
+      DeckMsg* m = t ? ui.store.msgAt(t, _info_idx) : nullptr;
+      if (m && !(m->flags & MF_OUT)) { _overlay = OV_NONE; _scroll = 0; insertMention(_info_idx, true); }
+      return true;
+    }
     if (k == 'c' || k == 'C') { infoCopy(); return true; }
     if (k == 0x0D || k == 0x1B || k == 0x08 || k == 0x7F || k == '`') _overlay = OV_NONE;
     return true;                            // the typed line underneath stays untouched
@@ -2462,7 +2591,7 @@ bool ChatScreen::touch(const TouchEvent& e) {
       if (_clen > 0) _cur = LineEdit{_compose, (int)sizeof(_compose), _clen, _cur, _cview}.hit(CMP_X, e.x);
       return true;
     }
-    // bubble tap: contact/channel share -> confirm; URL -> QR; else quote
+    // bubble tap: contact/channel share -> confirm; URL -> QR; else mention
     DeckThread* t = cur();
     if (!t) return true;
     for (int i = 0; i < _nhits; i++) {
@@ -2491,11 +2620,7 @@ bool ChatScreen::touch(const TouchEvent& e) {
           ui.openQR(u);
           return true;
         }
-        if (!(m->flags & MF_OUT) && m->sender[0]) {   // "@name " at the cursor
-          char tag[MD_SENDER_LEN + 3];
-          const int n = snprintf(tag, sizeof(tag), "@%s ", m->sender);
-          if (n > 0 && n < (int)sizeof(tag)) insertCompose(tag, n, true);
-        }
+        if (!(m->flags & MF_OUT) && m->sender[0]) insertMention(_hits[i].msg_idx, false);
         return true;
       }
     }

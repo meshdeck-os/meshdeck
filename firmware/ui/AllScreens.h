@@ -108,6 +108,8 @@ private:
   int _cview = 0;            // first byte shown in the message box
   int  composeLimit();       // bytes MeshCore can send in this chat
   int  insertCompose(const char* s, int n, bool toast_if_cut);   // at the cursor, within the limit
+  void insertMention(int msg_idx, bool at_start);   // "@[Name] " for a message's sender
+  bool senderFullName(DeckThread* t, DeckMsg* m, char* out, size_t sz);
   // backspace acceleration (#16): sustained fast deletes remove whole words
   uint32_t _bs_last = 0;
   int _bs_run = 0;
