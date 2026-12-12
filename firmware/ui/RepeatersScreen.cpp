@@ -1351,6 +1351,12 @@ bool RepeatersScreen::adminNav(NavEvent e) {
 }
 
 bool RepeatersScreen::touch(const TouchEvent& e) {
+  // Drag scrolls whichever list is showing: repeaters, scan answers or the
+  // Neighbours tab. Login, console, Status and Actions don't scroll.
+  if (_mode == MODE_LIST && _ts.touch(e, _top, _sel, _n, RP_VIS, RP_ROW_H)) return true;
+  if (_mode == MODE_SCAN && _ts.touch(e, _htop, _hsel, _nh, SC_VIS, SC_ROW_H)) return true;
+  if (_mode == MODE_ADMIN && _tab == TAB_NEIGH &&
+      _ts.touch(e, _nbtop, _nbsel, _nbn, NB_VIS, NB_ROW_H)) return true;
   // Admin tabs can be tapped; everything else keeps the default (swipe = back)
   if (_mode != MODE_ADMIN || e.kind != TouchEvent::TAP) return false;
   if (e.y < AD_TAB_Y - 4 || e.y > AD_TAB_Y + AD_TAB_H + 4) return false;

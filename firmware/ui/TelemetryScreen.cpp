@@ -480,6 +480,7 @@ void TelemetryScreen::draw() {
   if (_have_data) {
     static TmRow rows[TM_MAX_ROWS];      // static: keep ~1 KB off the loop stack
     int n = decodeLpp(ui, _lpp, _lpp_len, rows);
+    _nrows = n;
     if (n == 0) {
       c.setTextColor(C_FG_DIM);
       c.setCursor(14, TM_ROW_Y0);
@@ -615,6 +616,8 @@ bool TelemetryScreen::nav(NavEvent e) {
 }
 
 bool TelemetryScreen::touch(const TouchEvent& e) {
+  // drag scrolls the readings (only with more than fit in the card)
+  if (_ts.touch(e, _scroll, _have_data ? _nrows : 0, TM_ROWS_VIS, TM_ROW_H)) return true;
   if (e.kind != TouchEvent::TAP) return false;
   if (e.x >= TM_BTN_X && e.x < TM_BTN_X + TM_BTN_W &&
       e.y >= TM_BTN_Y - 4 && e.y < TM_BTN_Y + TM_BTN_H + 4) {

@@ -566,6 +566,8 @@ bool ChannelsScreen::nav(NavEvent e) {
 }
 
 bool ChannelsScreen::touch(const TouchEvent& e) {
+  // drag scrolls the list (channels + the "+ Add" row); not over the menu
+  if (_mode == LIST && _ts.touch(e, _top, _sel, _n + 1, CH_VIS, CH_ROW_H)) return true;
   if (e.kind != TouchEvent::TAP) return false;
 
   if (_mode == CONFIRM_DEL) {

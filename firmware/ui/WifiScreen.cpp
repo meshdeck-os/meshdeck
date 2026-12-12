@@ -245,8 +245,10 @@ bool WifiScreen::nav(NavEvent e) {
 
 bool WifiScreen::touch(const TouchEvent& e) {
   if (_picking) {
-    if (e.kind != TouchEvent::TAP) return false;
     const int PY0 = STATUS_H + 6, PH = 20;
+    const int PVIS = (SCREEN_H - PY0 - 14) / PH;     // as in draw()
+    if (_ts.touch(e, _ptop, _psel, _nscan + 1, PVIS, PH)) return true;   // drag scrolls
+    if (e.kind != TouchEvent::TAP) return false;
     if (e.y < PY0) return false;
     int r = _ptop + (e.y - PY0) / PH;
     if (r >= 0 && r < _nscan + 1) { _psel = r; pickSelect(); return true; }
