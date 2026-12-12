@@ -2503,7 +2503,7 @@ void UITask::dispatchInput() {
     uint16_t g = hw.touchGhosts();
     if (g != seen_ghosts) {
       seen_ghosts = g;
-      termLog(C_TERM_ERR, "touch: ignoring a stuck touch at %d,%d (switch off and on to clear)",
+      termLog(C_TERM_ERR, "touch: ignoring stuck point at %d,%d",
               hw.touchGhostX(), hw.touchGhostY());
     }
   }
