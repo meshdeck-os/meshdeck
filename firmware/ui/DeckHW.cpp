@@ -1,5 +1,6 @@
 #include "DeckHW.h"
 #include "Theme.h"
+#include "Emoji.h"
 #include <math.h>
 #include <string.h>
 #include <esp_heap_caps.h>
@@ -42,7 +43,7 @@ bool DeckHW::begin(bool flip_display) {
   _tft->setSPISpeed(40000000);
   _tft->fillScreen(0x0000);
 
-  _canvas = new GFXcanvas16(SCREEN_W, SCREEN_H);
+  _canvas = new DeckCanvas(SCREEN_W, SCREEN_H);   // draws UTF-8 + emoji (Emoji.h)
   // Adafruit GFX starts with text wrap ON: a label printed near the right edge
   // carries on at x = 0 one line down, which leaves stray text ("ghosts") on the
   // left of the maps. Only chat/console turned it off, so it depended on which

@@ -1,4 +1,5 @@
 #include "AllScreens.h"
+#include "Emoji.h"
 #include "../MyMesh.h"
 #include <helpers/AdvertDataHelpers.h>
 #include <helpers/TxtDataHelpers.h>
@@ -57,8 +58,8 @@ void LastHeardScreen::draw() {
                   e->type == ADV_TYPE_ROOM     ? C_PURPLE : C_CYAN;
     c.fillRect(2, y, 3, LH_ROW_H - 2, tc);
 
-    char nm[19];
-    ellipsize(nm, sizeof(nm), e->name);
+    char nm[56];
+    Emo::fit(nm, sizeof(nm), e->name, 18 * 6);   // UTF-8: emoji names draw
     c.setTextColor(selected ? C_FG : C_FG);
     c.setCursor(10, y + 3);
     c.print(nm);
