@@ -443,6 +443,7 @@ public:
   void startRemoteScreen();
   void stopRemoteScreen();
   bool remoteScreenOn() const { return _remote_on; }
+  void setRemoteScreenKept(bool on);       // WiFi > Remote screen: on stays on across restarts
   static bool loadBluetoothOn();      // /bluetooth.cfg (read at boot by main.cpp too)
   const char* remoteScreenURL();
   // input injected by the web client (consumed in dispatchInput)
@@ -587,6 +588,7 @@ private:
   char _wifi_ssid[33] = "";
   char _wifi_pass[65] = "";
   bool _wifi_want = false;
+  bool _remote_want = false;          // Remote screen kept on: restarts whenever WiFi connects (/wifi.cfg line 4)
 
   // number/symbol layer state (see dispatchInput)
   bool _sym_shift = false;

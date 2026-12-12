@@ -178,8 +178,7 @@ void WifiScreen::select() {
       ui.wifiOff();
     }
   } else {   // remote screen toggle
-    if (ui.remoteScreenOn()) ui.stopRemoteScreen();
-    else ui.startRemoteScreen();
+    ui.setRemoteScreenKept(!ui.remoteScreenOn());   // stays on after a restart
   }
 }
 

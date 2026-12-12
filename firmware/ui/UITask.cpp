@@ -2270,6 +2270,8 @@ void UITask::loop() {
 
   // NTP clock sync: when WiFi is connected, fetch UTC once and set the RTC.
   if (wifiState() == 2) {
+    // Remote screen kept on: start it again after a restart or a WiFi drop
+    if (_remote_want && !_remote_on) startRemoteScreen();
     if (!_ntp_started) {
       configTime(0, 0, "pool.ntp.org", "time.nist.gov");
       _ntp_started = true;
@@ -3444,16 +3446,18 @@ void UITask::loadWifi() {
   String s = f.readStringUntil('\n'); s.trim();
   String p = f.readStringUntil('\n'); p.trim();
   String w = f.readStringUntil('\n');
+  String r = f.readStringUntil('\n');
   StrHelper::strncpy(_wifi_ssid, s.c_str(), sizeof(_wifi_ssid));
   StrHelper::strncpy(_wifi_pass, p.c_str(), sizeof(_wifi_pass));
   _wifi_want = w.toInt() != 0;
+  _remote_want = r.toInt() != 0;
   f.close();
 }
 
 void UITask::saveWifi() {
   File f = SPIFFS.open("/wifi.cfg", "w");
   if (!f) return;
-  f.printf("%s\n%s\n%d\n", _wifi_ssid, _wifi_pass, _wifi_want ? 1 : 0);
+  f.printf("%s\n%s\n%d\n%d\n", _wifi_ssid, _wifi_pass, _wifi_want ? 1 : 0, _remote_want ? 1 : 0);
   f.close();
 }
 
@@ -3465,6 +3469,12 @@ void UITask::wifiConnect() {
   WiFi.begin(_wifi_ssid, _wifi_pass);
   toast("WiFi: connecting...", C_CYAN);
   termLog(C_TERM_SYS, "WiFi connecting to %s", _wifi_ssid);
+}
+
+void UITask::setRemoteScreenKept(bool on) {
+  if (on) startRemoteScreen(); else stopRemoteScreen();
+  _remote_want = _remote_on;             // only kept if it really started
+  saveWifi();
 }
 
 void UITask::wifiOff() {
