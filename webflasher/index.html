@@ -147,18 +147,28 @@
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (d) { if (d) show(val(d)); })
     .catch(function () { /* service down: leave the line hidden */ });
-  // Increment once per completed flash (stable or beta button).
+  // Increment once per completed flash.
+  var lastBump = 0;
   function bump() {
+    var now = Date.now();
+    if (now - lastBump < 4000) return;             // de-dupe a repeated 'finished'
+    lastBump = now;
     fetch(BASE + '/hit/' + NS + '/' + KEY)
       .then(function (r) { return r.json(); })
       .then(function (d) { show(val(d)); })
       .catch(function () {});
   }
-  document.querySelectorAll('esp-web-install-button').forEach(function (btn) {
-    btn.addEventListener('state-changed', function (e) {
-      if (e.detail && String(e.detail.state).toLowerCase() === 'finished') bump();
-    });
-  });
+  // ESP Web Tools fires "state-changed" on the <ewt-install-dialog> it creates
+  // at flash time - NOT on the install button, and the event does not bubble.
+  // Listen on window AND document in the CAPTURE phase so we catch it wherever
+  // it is dispatched, then bump on the 'finished' state.
+  function onState(e) {
+    var d = e && e.detail;
+    var st = d && (d.state != null ? d.state : d);
+    if (String(st).toLowerCase() === 'finished') bump();
+  }
+  window.addEventListener('state-changed', onState, true);
+  document.addEventListener('state-changed', onState, true);
 })();
 </script>
 </body>
