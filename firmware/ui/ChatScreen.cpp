@@ -479,6 +479,7 @@ void ChatScreen::openActions() {
   _act_sel = 0;
   _act_top = 0;
   _act_drag = 0;
+  _allread_armed = 0;
   const char* labels[CA_MAX];
   _nactions = buildActionList(labels);
 }
@@ -507,6 +508,14 @@ int ChatScreen::buildActionList(const char* labels[CA_MAX]) {
     _act_ids[n++] = CA_RESEND;
   }
   if (_clen > 0) { labels[n] = "Clear typed text"; _act_ids[n++] = CA_CLEAR; }
+  if (t && t->count > 0 && t->unread == 0 && !_keep_unread) {
+    labels[n] = "Mark this chat unread"; _act_ids[n++] = CA_MARK_UNREAD;
+  }
+  const bool armed = _allread_armed && millis() - _allread_armed <= 4000;
+  if (armed || ui.store.totalUnread() > 0) {
+    labels[n] = armed ? "Select again: all read" : "Mark all chats read";
+    _act_ids[n++] = CA_ALL_READ;
+  }
   if (t) { labels[n] = "Delete this chat..."; _act_ids[n++] = CA_DELETE; }
   return n;
 }
@@ -539,6 +548,63 @@ void ChatScreen::runAction(int which) {
       _nactions = buildActionList(labels);   // rows can change with the chat shown
       for (int i = 0; i < _nactions; i++)
         if (_act_ids[i] == CA_FILTER) _act_sel = i;
+      return;
+    }
+    case CA_MARK_UNREAD: {
+      DeckThread* t = cur();
+      _overlay = OV_NONE;
+      if (!t) return;
+      ui.store.setUnread(t, 1);              // "1 new" above the newest message next time
+      _keep_unread = true;                   // leaving must not mark it read again
+      ui.toast("Marked unread", C_ACCENT);
+      return;
+    }
+    case CA_ALL_READ: {
+      // like Settings > Clear message history: a second press within 4 s
+      const uint32_t now = millis();
+      if (!_allread_armed || now - _allread_armed > 4000) {
+        _allread_armed = now | 1;
+        ui.toast("Marks every chat read - select again", C_YELLOW);
+        return;                              // menu stays open
+      }
+      _allread_armed = 0;
+      _overlay = OV_NONE;
+      _keep_unread = false;
+      const int n = ui.store.markAllRead();
+      char m[40];
+      snprintf(m, sizeof(m), "%d message%s marked read", n, n == 1 ? "" : "s");
+      ui.toast(m, C_GREEN);
+      return;
+    }
+    case CA_MUTE: {
+      DeckThread* t = cur();
+      if (t && t->kind == TK_CHANNEL) ui.setChannelMuted(t->channel_idx, !ui.channelMuted(t->channel_idx));
+      _overlay = OV_NONE;
+      return;
+    }
+    case CA_SENT_INFO: {
+      int idx = newestOut(false);
+      if (idx < 0) { _overlay = OV_NONE; return; }
+      openMsgInfo(idx);
+      return;
+    }
+    case CA_RESEND: {
+      int idx = newestOut(true);
+      DeckThread* t = cur();
+      _overlay = OV_NONE;
+      if (idx < 0 || !t) return;
+      bool ok;
+      if (t->kind == TK_CHANNEL) {
+        char txt[MD_TEXT_LEN];               // copy: the send adds a message to the ring
+        StrHelper::strncpy(txt, ui.store.msgAt(t, idx)->text, sizeof(txt));
+        ok = ui.sendChannel(t->channel_idx, txt);
+      } else {
+        ok = ui.resendDM(t, ui.store.msgAt(t, idx));
+      }
+      if (ok) {
+        ui.toast("Resending", C_ACCENT);
+        _scroll = 0;
+      }
       return;
     }
     default:               _overlay = OV_NONE; return;
@@ -1620,6 +1686,7 @@ void ChatScreen::beginThreadView() {
   _ack_unseen = 0;
   _scroll = 0;
   _pill_on = false;
+  _keep_unread = false;
   DeckThread* t = cur();
   _trk = t;
   _viewing = (t != nullptr);
@@ -1673,6 +1740,7 @@ void ChatScreen::settleRead() {
   const int idx = ui.store.indexOf(t);
   if (idx < 0 || idx >= ui.store.numThreads()) return;
   syncTracking();
+  if (_keep_unread) return;                 // marked unread on purpose
   const int keep = incomingInNewest(t, _ack_unseen);
   if (keep < (int)t->unread) ui.store.setUnread(t, (uint16_t)keep);   // saved for the next boot
 }

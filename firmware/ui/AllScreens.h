@@ -126,8 +126,8 @@ private:
   int _nactions = 0;              // active action count (channel-dependent)
   // actions menu as an ID list (order can shift with context, so dispatch by ID)
   enum ChatAct : uint8_t { CA_NEW_MSG, CA_SHARE_CONTACT, CA_QUICK, CA_SHARE_CHANNEL, CA_JUMP, CA_CLEAR, CA_INFO,
-                          CA_MUTE, CA_SENT_INFO, CA_RESEND, CA_DELETE, CA_FILTER };
-  static const int CA_MAX = 12;
+                          CA_MUTE, CA_SENT_INFO, CA_RESEND, CA_DELETE, CA_FILTER, CA_MARK_UNREAD, CA_ALL_READ };
+  static const int CA_MAX = 14;
   uint8_t _act_ids[CA_MAX];
   int buildActionList(const char* labels[CA_MAX]);
   int _act_top = 0;               // first visible row when the menu scrolls
@@ -143,6 +143,8 @@ private:
   void cycleFilter();
   bool filterMatch(const DeckThread* t) const;
   void rebuildOrder(int keep);    // _order = threads passing the filter, plus thread `keep`
+  uint32_t _allread_armed = 0;    // "Mark all chats read" asks for a second press
+  bool _keep_unread = false;      // "Mark this chat unread": leaving must not settle it
 
   // Message info: long-press a message (or Chat actions > Message info) to see
   // its hops, signal and the repeaters it came through.
