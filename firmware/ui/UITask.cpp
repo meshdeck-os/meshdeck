@@ -9,6 +9,7 @@
 #include "LockScreen.h"
 #include "CoverageLog.h"
 #include "SosAlerts.h"
+#include "Notify.h"
 #include <helpers/TxtDataHelpers.h>
 #include <helpers/AdvertDataHelpers.h>
 #include <helpers/ChannelDetails.h>
@@ -354,6 +355,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   loadDmRetries();
   loadRoomCreds();
   Sos::loadCfg();                 // incoming SOS alert options (/sos.cfg)
+  Notify::loadCfg();              // mentions, sounds, wake, quiet hours (/notify.cfg)
   // Auto-login saved rooms a few seconds after boot (mesh + paths settle)
   if (_room_cred_n > 0) _auto_login_at = millis() + 8000;
 
@@ -392,6 +394,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   _screens[SCR_BACKUP]    = new BackupScreen(*this, false);
   _screens[SCR_RESTORE]   = new BackupScreen(*this, true);
   _screens[SCR_SOSALERT]  = new SosAlertScreen(*this);
+  _screens[SCR_NOTIFY]    = new NotifyScreen(*this);
 
 
   termLog(C_TERM_SYS, "MeshDeck v%s on MeshCore %s", MESHDECK_VERSION, FIRMWARE_VERSION);
@@ -1165,6 +1168,8 @@ void UITask::onVoiceRecv(const mesh::GroupChannel& channel,
   }
 
   // Live voice stays on the call UI only - do not spam chat with "voice 0.9s".
+  hw.wavStop();                    // the speaker is voice's now (no notification clip)
+  _voice_rx_ms = millis();
   VoiceScreen* vs = static_cast<VoiceScreen*>(_screens[SCR_VOICE]);
   if (vs) vs->pushRxVoice(voice_data, len, end_of_stream, name, snr, nullptr);
 
@@ -1200,6 +1205,8 @@ void UITask::onVoiceRecvFromContact(const ContactInfo& from,
   // INVITE rings once inside VoiceScreen::handleCallControl.
   // Live call media is never written to chat (was "voice 0.9s" spam each burst).
   const bool is_ctrl = (len >= 1 && (voice_data[0] & 0x80) != 0);
+  hw.wavStop();                    // the speaker is voice's now (no notification clip)
+  _voice_rx_ms = millis();
 
   VoiceScreen* vs = static_cast<VoiceScreen*>(_screens[SCR_VOICE]);
   if (vs) vs->pushRxVoice(voice_data, len, end_of_stream, from.name, snr, &from);
@@ -1329,8 +1336,12 @@ void UITask::onContactMsg(const ContactInfo& from, const char* text, uint32_t se
       }
     }
   }
+  // A room post that names us is a mention (a DM is always for us anyway)
+  const bool is_room = from.type == ADV_TYPE_ROOM;
+  const bool mention = is_room && !blocked && Notify::isMention(body_clean, prefs ? prefs->node_name : nullptr);
   if (t) {
-    attachRxRoute(t, store.addMsg(t, sender_clean, body_clean, ts, 0, (int8_t)(snr * 4), path_len, 0));
+    attachRxRoute(t, store.addMsg(t, sender_clean, body_clean, ts, mention ? MF_MENTION : 0,
+                                  (int8_t)(snr * 4), path_len, 0));
   } else if (!blocked) {
     termLog(C_TERM_ERR, "store full - dropped msg from %s", from.name);
   }
@@ -1374,14 +1385,13 @@ void UITask::onContactMsg(const ContactInfo& from, const char* text, uint32_t se
 
   char buf[48];
   if (from.type == ADV_TYPE_ROOM)
-    snprintf(buf, sizeof(buf), "%s | %.20s", from.name, body_clean);
+    snprintf(buf, sizeof(buf), "%s%s | %.20s", mention ? "@ " : "", from.name, body_clean);
   else
     snprintf(buf, sizeof(buf), "%s: %.24s", sender_clean, body_clean);
-  if (_cur != SCR_CHAT) toast(buf, C_GREEN);
-  hw.chimeMessage();
-  if (!hw.isDisplayOn()) hw.displayOn();
-  hw.kickActivity();
-  _dirty = true;
+  // toast, sound and wake-up as set in Settings > Notifications (quiet hours,
+  // tone per event); room posts sound like channel lines, a DM has its own tone
+  Notify::onMessage(*this, mention ? Notify::EV_MENTION : is_room ? Notify::EV_CHANNEL : Notify::EV_DM,
+                    false, buf, mention ? C_ORANGE : C_GREEN);
 }
 
 void UITask::onCliResponse(const ContactInfo& from, const char* text) {
@@ -1468,6 +1478,9 @@ void UITask::onChannelMsg(uint8_t channel_idx, const char* channel_name, const c
     Sos::onMessage(*this, sender, body_clean, false, channel_idx, place, nullptr, msg_ts);
   }
 
+  // A line that names us ("@[Name]" or the name as a word): highlighted in
+  // chat, own tone, and it alerts even in a muted channel (Notify options)
+  const bool mention = Notify::isMention(body_clean, prefs ? prefs->node_name : nullptr);
   DeckThread* t = store.forChannel(channel_idx, channel_name);
   if (t) {
     // Same text from the same sender within an hour: count it on the earlier
@@ -1476,22 +1489,16 @@ void UITask::onChannelMsg(uint8_t channel_idx, const char* channel_name, const c
       _dirty = true;
       return;
     }
-    attachRxRoute(t, store.addMsg(t, sender, body_clean, msg_ts, 0, (int8_t)(snr * 4), path_len, 0));
+    attachRxRoute(t, store.addMsg(t, sender, body_clean, msg_ts, mention ? MF_MENTION : 0,
+                                  (int8_t)(snr * 4), path_len, 0));
   }
 
   // Muted channel (#6): stored and counted, but no popup, sound or wake-up
-  if (channelMuted(channel_idx)) {
-    _dirty = true;
-    return;
-  }
-
+  // (Notify::onMessage), unless it's a mention and mentions may alert there.
   char buf[48];
-  snprintf(buf, sizeof(buf), "#%s %.20s", channel_name, text);
-  if (_cur != SCR_CHAT) toast(buf, C_ACCENT);
-  hw.chimeMessage();
-  if (!hw.isDisplayOn()) hw.displayOn();
-  hw.kickActivity();
-  _dirty = true;
+  snprintf(buf, sizeof(buf), "%s#%s %.20s", mention ? "@ " : "", channel_name, text);
+  Notify::onMessage(*this, mention ? Notify::EV_MENTION : Notify::EV_CHANNEL,
+                    channelMuted(channel_idx), buf, mention ? C_ORANGE : C_ACCENT);
 }
 
 void UITask::onAckDelivered(uint32_t ack, const ContactInfo* contact, uint32_t trip_ms) {
@@ -1834,8 +1841,19 @@ static void hopName(MyMesh* m, const uint8_t* h, int e, char* out, size_t n) {
   }
 }
 
+bool UITask::voiceBusy() {
+#ifdef MESHDECK_BETA
+  if (_cur == SCR_VOICE) return true;
+  VoiceScreen* vs = static_cast<VoiceScreen*>(_screens[SCR_VOICE]);
+  if (vs && (vs->isInCall() || vs->hasIncomingCall())) return true;
+  if (_voice_rx_ms && millis() - _voice_rx_ms < 5000) return true;
+#endif
+  return false;
+}
+
 bool UITask::startVoiceCall(const ContactInfo& to) {
 #ifdef MESHDECK_BETA
+  hw.wavStop();                    // a notification clip must not hold the speaker
   VoiceScreen* vs = static_cast<VoiceScreen*>(_screens[SCR_VOICE]);
   if (!vs) {
     toast("Voice unavailable", C_RED);
@@ -2185,6 +2203,14 @@ void UITask::drawStatusBar(const char* title) {
     c.print("W");
   }
 
+  // Quiet now / quiet hours in force: message sounds and wake-ups are off
+  if (Notify::quietActive(*this)) {
+    x -= 12;
+    c.setTextColor(C_PURPLE);
+    c.setCursor(x, 5);
+    c.print("Q");
+  }
+
   // BLE connected marker
   if (hasConnection()) {
     x -= 12;
@@ -2249,6 +2275,12 @@ void UITask::loop() {
   }
 
   store.loop();
+  // notification WAV clip from SD (Notify.cpp): next slice + speaker refill;
+  // voice (beta) takes the speaker over at once
+  if (hw.wavBusy()) {
+    if (voiceBusy()) hw.wavStop();
+    else hw.soundPoll();
+  }
   CovLog::tick();                          // coverage log: write a batch to SD when due
   if (_web) _web->handleClient();          // remote screen web server
   if (_cur == SCR_FILES)                   // SD file manager: time-sliced card work
@@ -2453,7 +2485,8 @@ void UITask::loop() {
 void UITask::checkDim() {
   if (set.timeout_s == 0) return;
   uint32_t idle = millis() - hw.lastActivityMillis();
-  bool expired = idle > (uint32_t)set.timeout_s * 1000;
+  // a short look after a message (Notify Wake = 10 s) ends like a timeout
+  bool expired = idle > (uint32_t)set.timeout_s * 1000 || Notify::shortWakeOver(hw);
 
   if (set.always_on) {
     // Always-On Clock: don't power the panel off (the clock must stay visible),
