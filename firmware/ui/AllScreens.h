@@ -103,6 +103,10 @@ private:
   int _scroll = 0;           // px from bottom
   char _compose[MD_TEXT_LEN];
   int _clen = 0;
+  int _cur = 0;              // text cursor: byte offset in _compose (LineEdit.h)
+  int _cview = 0;            // first byte shown in the message box
+  int  composeLimit();       // bytes MeshCore can send in this chat
+  int  insertCompose(const char* s, int n, bool toast_if_cut);   // at the cursor, within the limit
   // backspace acceleration (#16): sustained fast deletes remove whole words
   uint32_t _bs_last = 0;
   int _bs_run = 0;
@@ -149,6 +153,7 @@ private:
   void infoStep(int dir);               // trackball: older (-1) / newer (+1) message
   int  cannedRows();                    // quick messages rows (+1 Paste row when copied)
   void pickCanned(int row);
+  void drawCanned();
   int  newestOut(bool failed_only);     // newest outgoing msg index in this thread, or -1
   bool _pick_new_msg = false;     // contact picker mode: true = open DM, false = share
   bool openDMAt(int picker_i);    // open/create a DM thread for the picked contact (#6)

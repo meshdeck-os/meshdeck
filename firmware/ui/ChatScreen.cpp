@@ -1,4 +1,5 @@
 #include "AllScreens.h"
+#include "LineEdit.h"
 #include "../MyMesh.h"
 #include <helpers/TxtDataHelpers.h>
 #include <helpers/AdvertDataHelpers.h>
@@ -11,6 +12,11 @@
 #define CHAT_TOP   (STATUS_H + 1 + TAB_H)
 #define CHAT_BOT   (SCREEN_H - INPUT_H)
 #define BUB_MAX_W  230
+// message box: text column (with room for the "<"/">" marks) and, on the
+// right, the bytes-left counter (3 chars at most: limit 167, smallest 126)
+#define CMP_X      8
+#define CMP_W      (SCREEN_W - CMP_X - 8 - 26)
+#define CNT_WARN   20       // counter turns yellow at this many bytes left
 
 // quick canned messages - open with a click on an empty compose bar
 static const char* CANNED[] = {
@@ -401,6 +407,46 @@ static int newestOutIn(UITask& ui, DeckThread* t, bool failed_only) {
 
 int ChatScreen::newestOut(bool failed_only) {
   return newestOutIn(ui, cur(), failed_only);
+}
+
+// ---------------------------------------------------------------- message box
+
+// Bytes MeshCore can carry in one text message to this chat
+// (src/helpers/BaseChatMesh.cpp, MAX_TEXT_LEN = 160):
+//  - DM: up to MAX_TEXT_LEN; a longer one is refused ("Send failed").
+//  - channel: goes out as "<node name>: <text>" inside the same MAX_TEXT_LEN,
+//    and MeshCore cuts off whatever doesn't fit without saying so.
+//  - room server: keeps posts to 150 bytes (MAX_POST_TEXT_LEN - 1 in
+//    examples/simple_room_server) and cuts the rest.
+#define ROOM_POST_MAX 150
+
+int ChatScreen::composeLimit() {
+  DeckThread* t = cur();
+  int lim = MAX_TEXT_LEN;
+  if (t && t->kind == TK_CHANNEL) {
+    lim -= (ui.prefs ? (int)strlen(ui.prefs->node_name) : 0) + 2;
+  } else if (t && ui.mesh) {
+    ContactInfo* c = ui.contactByPrefix(t->pub_prefix);
+    if (c && c->type == ADV_TYPE_ROOM) lim = ROOM_POST_MAX;
+  }
+  if (lim > MD_TEXT_LEN - 1) lim = MD_TEXT_LEN - 1;
+  if (lim < 1) lim = 1;
+  return lim;
+}
+
+// Insert at the cursor, but only up to the chat's byte limit: the rest is left
+// out (whole characters only) instead of being cut off on air later.
+int ChatScreen::insertCompose(const char* s, int n, bool toast_if_cut) {
+  LineEdit ed{_compose, (int)sizeof(_compose), _clen, _cur, _cview};
+  const int lim = composeLimit();
+  const int got = ed.insert(s, n, lim);
+  if (got < n && toast_if_cut) {
+    char msg[40];
+    if (got) snprintf(msg, sizeof(msg), "Cut to fit: %d bytes max", lim);
+    else snprintf(msg, sizeof(msg), "Message full (%d bytes)", lim);
+    ui.toast(msg, C_YELLOW);
+  }
+  return got;
 }
 
 void ChatScreen::tick1s() {
@@ -844,17 +890,50 @@ int ChatScreen::cannedRows() { return N_CANNED + (g_clip[0] ? 1 : 0); }
 // fills the message box to check or edit first; the others send right away
 void ChatScreen::pickCanned(int row) {
   if (g_clip[0]) {
-    if (row == 0) {
+    if (row == 0) {                         // paste at the cursor, within the limit
       _canned = -1;
-      const int room = (int)sizeof(_compose) - 1 - _clen;
-      int n = (int)strlen(g_clip);
-      if (n > room) n = room;
-      if (n > 0) { memcpy(_compose + _clen, g_clip, n); _clen += n; _compose[_clen] = 0; }
+      insertCompose(g_clip, (int)strlen(g_clip), true);
       return;
     }
     row--;
   }
   sendCanned(row);
+}
+
+// Quick messages list: full screen, like the other overlays
+void ChatScreen::drawCanned() {
+  GFXcanvas16& c = ui.cv();
+  c.fillScreen(C_BG);
+  ui.drawStatusBar("Quick messages");
+  const int rows = cannedRows();
+  const int off = rows - N_CANNED;          // 1 when the Paste row is on top
+  const int rh = rows > N_CANNED ? 18 : 20;
+  const int mw = 200, mh = rows * rh + 20;
+  const int mx = (SCREEN_W - mw) / 2;
+  const int my = rows > N_CANNED ? STATUS_H + 6 : STATUS_H + 24;
+  c.fillRoundRect(mx, my, mw, mh, 8, C_BG_RAISED);
+  c.drawRoundRect(mx, my, mw, mh, 8, C_ACCENT);
+  c.setTextSize(1);
+  for (int i = 0; i < rows; i++) {
+    const int ry = my + 8 + i * rh;
+    const bool s = (i == _canned);
+    if (s) c.fillRoundRect(mx + 4, ry - 1, mw - 8, rh - 2, 4, C_ACCENT_DK);
+    c.setCursor(mx + 12, ry + (rh - 8) / 2);
+    char p[(200 - 24) / 6 + 1];
+    if (i < off) {
+      char tmp[MD_TEXT_LEN + 8];
+      snprintf(tmp, sizeof(tmp), "Paste: %s", g_clip);
+      ellipsize(p, sizeof(p), tmp);
+      c.setTextColor(s ? C_FG : C_GREEN);
+    } else {
+      ellipsize(p, sizeof(p), CANNED[i - off]);
+      c.setTextColor(s ? C_FG : C_FG_DIM);
+    }
+    c.print(p);
+  }
+  c.setTextColor(C_FG_FAINT);
+  c.setCursor(8, SCREEN_H - 12);
+  c.print(off ? "enter=send (Paste: to box)  v=paste  back" : "enter=send  back=close");
 }
 
 void ChatScreen::drawMsgInfo() {
@@ -1417,7 +1496,6 @@ struct BubbleLayout {
 
 #define BUB_GAP   8     // px between bubbles
 #define DIV_EXTRA 14    // extra px taken by the "N new" divider
-
 static int chatTextSize(UITask& ui) {
   return (ui.set.ui_flags & UIF_BIGTEXT) ? 2 : 1;   // Large chat text (#15)
 }
@@ -1626,37 +1704,7 @@ void ChatScreen::draw() {
     return;
   }
   if (_canned >= 0) {
-    // Quick messages as exclusive screen too
-    c.fillScreen(C_BG);
-    ui.drawStatusBar("Quick messages");
-    const int rows = cannedRows();
-    const int off = rows - N_CANNED;          // 1 when the Paste row is on top
-    const int rh = rows > N_CANNED ? 18 : 20;
-    const int mw = 200, mh = rows * rh + 20;
-    const int mx = (SCREEN_W - mw) / 2;
-    const int my = rows > N_CANNED ? STATUS_H + 6 : STATUS_H + 24;
-    c.fillRoundRect(mx, my, mw, mh, 8, C_BG_RAISED);
-    c.drawRoundRect(mx, my, mw, mh, 8, C_ACCENT);
-    c.setTextSize(1);
-    for (int i = 0; i < rows; i++) {
-      const int ry = my + 8 + i * rh;
-      const bool s = (i == _canned);
-      if (s) c.fillRoundRect(mx + 4, ry - 1, mw - 8, rh - 2, 4, C_ACCENT_DK);
-      c.setCursor(mx + 12, ry + (rh - 8) / 2);
-      if (i < off) {
-        char p[(200 - 24) / 6 + 1], tmp[MD_TEXT_LEN + 8];
-        snprintf(tmp, sizeof(tmp), "Paste: %s", g_clip);
-        ellipsize(p, sizeof(p), tmp);
-        c.setTextColor(s ? C_FG : C_GREEN);
-        c.print(p);
-      } else {
-        c.setTextColor(s ? C_FG : C_FG_DIM);
-        c.print(CANNED[i - off]);
-      }
-    }
-    c.setTextColor(C_FG_FAINT);
-    c.setCursor(8, SCREEN_H - 12);
-    c.print(off ? "enter=send (Paste: to box)  v=paste  back" : "enter=send  back=close");
+    drawCanned();      // Quick messages as exclusive screen too
     return;
   }
   if (_add_dlg != SHARE_NONE) {
@@ -1944,15 +1992,6 @@ void ChatScreen::draw() {
   c.fillRect(0, CHAT_BOT, SCREEN_W, INPUT_H, C_BG_RAISED);
   c.setTextSize(1);
 
-  char shown[46];
-  const int maxc = 42;
-  if (_clen <= maxc) {
-    memcpy(shown, _compose, _clen);
-    shown[_clen] = 0;
-  } else {
-    snprintf(shown, sizeof(shown), "..%s", _compose + _clen - maxc + 2);
-  }
-
   c.setCursor(8, CHAT_BOT + 7);
   // Room backlog: block compose hint while syncing
   bool room_sync = false;
@@ -1981,10 +2020,15 @@ void ChatScreen::draw() {
                   ? "Message  (click=quick msgs)"
                   : "Type a message  (click=quick)");
   } else {
-    c.setTextColor(C_FG);
-    c.print(shown);
-    const int cx = 8 + (int)strlen(shown) * 6;
-    c.fillRect(cx + 1, CHAT_BOT + 6, 2, 10, C_ACCENT);
+    // bytes left for this chat (MeshCore limits are in bytes, see composeLimit)
+    const int left = composeLimit() - _clen;
+    char cnt[8];
+    snprintf(cnt, sizeof(cnt), "%d", left);
+    c.setTextColor(left <= 0 ? C_RED : left <= CNT_WARN ? C_YELLOW : C_FG_FAINT);
+    c.setCursor(SCREEN_W - 4 - (int)strlen(cnt) * 6, CHAT_BOT + 7);
+    c.print(cnt);
+    LineEdit ed{_compose, (int)sizeof(_compose), _clen, _cur, _cview};
+    ed.draw(c, CMP_X, CHAT_BOT + 7, CMP_W, left < 0 ? C_RED : C_FG, C_ACCENT, C_FG_DIM, true);
   }
 
   // Overlays handled by early-return above - do not paint them here
@@ -1994,29 +2038,43 @@ void ChatScreen::sendCompose() {
   DeckThread* t = cur();
   if (!t || _clen == 0) return;
   _compose[_clen] = 0;
+  // too long for this chat (typed in a DM, then moved to a channel): say so
+  // and keep the text, rather than let MeshCore cut it off or refuse it
+  const int over = _clen - composeLimit();
+  if (over > 0) {
+    char msg[40];
+    snprintf(msg, sizeof(msg), "Too long by %d byte%s", over, over == 1 ? "" : "s");
+    ui.toast(msg, C_RED);
+    ui.hw.chimeError();
+    return;
+  }
   bool ok;
   if (t->kind == TK_CHANNEL) ok = ui.sendChannel(t->channel_idx, _compose);
   else ok = ui.sendDM(t->pub_prefix, _compose);
   if (ok) {
-    _clen = 0;
-    _compose[0] = 0;
+    LineEdit{_compose, (int)sizeof(_compose), _clen, _cur, _cview}.clear();
     _scroll = 0;
     ui.hw.beep(1568, 40);
   }
 }
 
-// send one of the canned quick messages, then close the picker
+// send one of the quick messages, then close the picker. Sent as it is, so
+// a half-typed line in the message box stays there.
 void ChatScreen::sendCanned(int i) {
   _canned = -1;
-  if (i < 0 || i >= N_CANNED) return;
-  StrHelper::strncpy(_compose, CANNED[i], sizeof(_compose));
-  _clen = strlen(_compose);
-  sendCompose();
+  DeckThread* t = cur();
+  if (!t || i < 0 || i >= N_CANNED) return;
+  const char* txt = CANNED[i];
+  const bool ok = t->kind == TK_CHANNEL ? ui.sendChannel(t->channel_idx, txt)
+                                        : ui.sendDM(t->pub_prefix, txt);
+  if (ok) {
+    _scroll = 0;
+    ui.hw.beep(1568, 40);
+  }
 }
 
 void ChatScreen::clearCompose() {
-  _clen = 0;
-  _compose[0] = 0;
+  LineEdit{_compose, (int)sizeof(_compose), _clen, _cur, _cview}.clear();
   ui.toast("text cleared", C_FG_DIM);
 }
 
@@ -2088,6 +2146,7 @@ bool ChatScreen::key(uint8_t k) {
   }
   if (k == 0x08 || k == 0x7F) {   // backspace OR delete (T-Deck sends 0x7F)
     if (_clen == 0) return false; // empty compose -> back
+    LineEdit ed{_compose, (int)sizeof(_compose), _clen, _cur, _cview};
     // Auto-repeat / chunk delete (#16). The keyboard chip reports each key once
     // and can't signal "held", so instead sustained *fast* backspaces (held key
     // if the chip repeats, or just rapid taps) accelerate: the first few delete
@@ -2097,22 +2156,18 @@ bool ChatScreen::key(uint8_t k) {
     if (now - _bs_last < 220) { if (_bs_run < 999) _bs_run++; }
     else _bs_run = 0;
     _bs_last = now;
-    if (_bs_run >= 3) {
-      while (_clen > 0 && _compose[_clen - 1] == ' ') _clen--;   // trailing spaces
-      while (_clen > 0 && _compose[_clen - 1] != ' ') _clen--;   // the word
-    } else {
-      _clen--;
-    }
-    _compose[_clen] = 0;
+    // Both work on the text before the cursor; at the very start nothing happens.
+    if (_bs_run >= 3) ed.deleteWordBack();   // spaces, then the word
+    else ed.backspace();                     // one character (all bytes of it)
     return true;
   }
   if (k == 0x09) { switchTab(1); return true; }   // tab key
   // '/' opens chat actions (keyboard without long-press)
   if (k == '/' && _clen == 0) { openActions(); return true; }
-  if (k >= 32 && k < 127 && _clen < MD_TEXT_LEN - 2) {
-    _compose[_clen++] = k;
-    _compose[_clen] = 0;
-    return true;
+  if (k >= 32 && k < 127) {       // typed at the cursor; refused at the byte limit
+    const char ch = (char)k;
+    insertCompose(&ch, 1, true);
+    return true;                  // (a full box must not turn space into "select")
   }
   return false;
 }
@@ -2165,8 +2220,14 @@ bool ChatScreen::nav(NavEvent e) {
   switch (e) {
     case NAV_UP:    _scroll += 24; return true;
     case NAV_DOWN:  _scroll -= 24; if (_scroll < 0) _scroll = 0; return true;
-    case NAV_LEFT:  switchTab(-1); return true;
-    case NAV_RIGHT: switchTab(1); return true;
+    // With text in the box, left/right move its cursor; with an empty box
+    // they switch chats as before. Up/down always scroll the messages.
+    case NAV_LEFT:
+      if (_clen > 0) { LineEdit{_compose, (int)sizeof(_compose), _clen, _cur, _cview}.left(); return true; }
+      switchTab(-1); return true;
+    case NAV_RIGHT:
+      if (_clen > 0) { LineEdit{_compose, (int)sizeof(_compose), _clen, _cur, _cview}.right(); return true; }
+      switchTab(1); return true;
     case NAV_SELECT:
       if (_clen == 0 && _pill_on) { jumpNewest(); return true; }   // scrolled up -> newest
       if (_clen == 0) { _canned = 0; return true; }
@@ -2297,6 +2358,11 @@ bool ChatScreen::touch(const TouchEvent& e) {
       jumpNewest();
       return true;
     }
+    // message box: a tap in the typed text puts the cursor there
+    if (e.y >= CHAT_BOT) {
+      if (_clen > 0) _cur = LineEdit{_compose, (int)sizeof(_compose), _clen, _cur, _cview}.hit(CMP_X, e.x);
+      return true;
+    }
     // bubble tap: contact/channel share -> confirm; URL -> QR; else quote
     DeckThread* t = cur();
     if (!t) return true;
@@ -2326,9 +2392,10 @@ bool ChatScreen::touch(const TouchEvent& e) {
           ui.openQR(u);
           return true;
         }
-        if (!(m->flags & MF_OUT) && m->sender[0] && _clen < MD_TEXT_LEN - 20) {
-          int n = snprintf(_compose + _clen, MD_TEXT_LEN - _clen - 1, "@%s ", m->sender);
-          _clen += n;
+        if (!(m->flags & MF_OUT) && m->sender[0]) {   // "@name " at the cursor
+          char tag[MD_SENDER_LEN + 3];
+          const int n = snprintf(tag, sizeof(tag), "@%s ", m->sender);
+          if (n > 0 && n < (int)sizeof(tag)) insertCompose(tag, n, true);
         }
         return true;
       }
