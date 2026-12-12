@@ -126,10 +126,23 @@ private:
   int _nactions = 0;              // active action count (channel-dependent)
   // actions menu as an ID list (order can shift with context, so dispatch by ID)
   enum ChatAct : uint8_t { CA_NEW_MSG, CA_SHARE_CONTACT, CA_QUICK, CA_SHARE_CHANNEL, CA_JUMP, CA_CLEAR, CA_INFO,
-                          CA_MUTE, CA_SENT_INFO, CA_RESEND, CA_DELETE };
-  static const int CA_MAX = 11;
+                          CA_MUTE, CA_SENT_INFO, CA_RESEND, CA_DELETE, CA_FILTER };
+  static const int CA_MAX = 12;
   uint8_t _act_ids[CA_MAX];
   int buildActionList(const char* labels[CA_MAX]);
+  int _act_top = 0;               // first visible row when the menu scrolls
+  int _act_drag = 0;              // touch-drag remainder (px)
+  void actScroll(int n, int vis); // keep _act_sel inside the visible rows
+
+  // Chat filter: which chats get a tab. Saved in /chatfilter.cfg.
+  enum ChatFilter : uint8_t { CF_ALL = 0, CF_UNREAD, CF_DIRECT, CF_CHANNELS, CF_COUNT };
+  uint8_t _filter = CF_ALL;
+  bool _filter_loaded = false;
+  int16_t _chip_x1 = 0;           // right edge of the filter chip on the tab bar (taps)
+  void loadFilter();
+  void cycleFilter();
+  bool filterMatch(const DeckThread* t) const;
+  void rebuildOrder(int keep);    // _order = threads passing the filter, plus thread `keep`
 
   // Message info: long-press a message (or Chat actions > Message info) to see
   // its hops, signal and the repeaters it came through.

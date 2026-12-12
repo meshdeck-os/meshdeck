@@ -4,6 +4,7 @@
 #include <helpers/AdvertDataHelpers.h>
 #include <helpers/ContactInfo.h>
 #include <Utils.h>
+#include <SPIFFS.h>
 #include <ctype.h>
 
 #define TAB_H      16
@@ -23,6 +24,15 @@ static const char* CANNED[] = {
 // puts it back in the message box (to resend a message nobody repeated, or to
 // pass a message on to another chat).
 static char g_clip[MD_TEXT_LEN];
+
+// Chat filter (tab bar chip, or Chat actions > Show): which chats get a tab.
+// Saved as one number in its own file, so DeckSettings stays unchanged.
+#define CHAT_FILTER_FILE "/chatfilter.cfg"
+static const char* const FILTER_CHIP[] = { "All", "Unread", "Direct", "Channels" };
+static const char* const FILTER_MENU[] = { "Show: all chats", "Show: unread only",
+                                           "Show: direct only", "Show: channels only" };
+static const char* const FILTER_EMPTY[] = { "No conversations yet", "No unread chats",
+                                            "No direct chats yet", "No channel chats" };
 
 // MeshCore apps share contacts in chat as:
 //   <publickeyhex:type:Name>
@@ -422,11 +432,11 @@ void ChatScreen::enter() {
   if (ui.mesh && ui.mesh->getChannel(0, ch)) {
     ui.store.forChannel(0, ch.name);
   }
-  ui.store.sortByRecent(_order);
-  _norder = ui.store.numThreads();
-
-  // jump to a requested thread (from contacts screen / notifications)
+  if (!_filter_loaded) loadFilter();
+  // jump to a requested thread (from contacts screen / notifications); it gets
+  // a tab even when the filter would hide it
   int want = ui.pendingThread();
+  rebuildOrder(want);
   if (want >= 0) {
     for (int i = 0; i < _norder; i++) {
       if (_order[i] == want) { _tab = i; break; }
@@ -467,6 +477,8 @@ void ChatScreen::openActions() {
   _add_dlg = SHARE_NONE;
   _overlay = OV_ACTIONS;
   _act_sel = 0;
+  _act_top = 0;
+  _act_drag = 0;
   const char* labels[CA_MAX];
   _nactions = buildActionList(labels);
 }
@@ -481,6 +493,7 @@ int ChatScreen::buildActionList(const char* labels[CA_MAX]) {
   labels[n] = "New message...";    _act_ids[n++] = CA_NEW_MSG;
   labels[n] = "Share contact...";  _act_ids[n++] = CA_SHARE_CONTACT;
   labels[n] = "Quick messages";    _act_ids[n++] = CA_QUICK;
+  labels[n] = FILTER_MENU[_filter < CF_COUNT ? _filter : 0]; _act_ids[n++] = CA_FILTER;
   if (t && t->kind == TK_CHANNEL) { labels[n] = "Share this channel"; _act_ids[n++] = CA_SHARE_CHANNEL; }
   if (t && t->kind == TK_CHANNEL && ui.channelMuteKey(t->channel_idx)) {   // #6
     labels[n] = ui.channelMuted(t->channel_idx) ? "Unmute channel" : "Mute channel";
@@ -519,35 +532,13 @@ void ChatScreen::runAction(int which) {
       return;
     }
     case CA_DELETE:        _overlay = OV_DELETE; return;   // asks first
-    case CA_MUTE: {
-      DeckThread* t = cur();
-      if (t && t->kind == TK_CHANNEL) ui.setChannelMuted(t->channel_idx, !ui.channelMuted(t->channel_idx));
-      _overlay = OV_NONE;
-      return;
-    }
-    case CA_SENT_INFO: {
-      int idx = newestOut(false);
-      if (idx < 0) { _overlay = OV_NONE; return; }
-      openMsgInfo(idx);
-      return;
-    }
-    case CA_RESEND: {
-      int idx = newestOut(true);
-      DeckThread* t = cur();
-      _overlay = OV_NONE;
-      if (idx < 0 || !t) return;
-      bool ok;
-      if (t->kind == TK_CHANNEL) {
-        char txt[MD_TEXT_LEN];               // copy: the send adds a message to the ring
-        StrHelper::strncpy(txt, ui.store.msgAt(t, idx)->text, sizeof(txt));
-        ok = ui.sendChannel(t->channel_idx, txt);
-      } else {
-        ok = ui.resendDM(t, ui.store.msgAt(t, idx));
-      }
-      if (ok) {
-        ui.toast("Resending", C_ACCENT);
-        _scroll = 0;
-      }
+    case CA_FILTER: {
+      // stays open on this row, so another press moves on to the next filter
+      cycleFilter();
+      const char* labels[CA_MAX];
+      _nactions = buildActionList(labels);   // rows can change with the chat shown
+      for (int i = 0; i < _nactions; i++)
+        if (_act_ids[i] == CA_FILTER) _act_sel = i;
       return;
     }
     default:               _overlay = OV_NONE; return;
@@ -689,6 +680,37 @@ bool ChatScreen::shareCurrentChannel() {
 #define PICK_LIST_TOP  (STATUS_H + 1 + 16)
 #define PICK_LIST_BOT  (SCREEN_H - 16)
 
+// Actions menu geometry, shared by drawing and touch. Up to 8 rows it sits
+// where it always did; a longer menu starts higher and scrolls (trackball
+// moves the highlight, a finger drag moves the rows).
+struct ActGeo { int mx, my, mw, mh, rh, vis; };
+static ActGeo actGeo(int n) {
+  ActGeo g;
+  g.rh = ACT_RH;
+  g.mw = ACT_MW;
+  g.mx = (SCREEN_W - g.mw) / 2;
+  g.my = STATUS_H + 28;
+  g.vis = n;
+  const int bot = SCREEN_H - 12;            // the hint line
+  if (g.my + n * g.rh + 20 > bot) {
+    g.my = STATUS_H + 6;
+    g.vis = (bot - g.my - 20) / g.rh;
+    if (g.vis > n) g.vis = n;
+    if (g.vis < 1) g.vis = 1;
+  }
+  g.mh = g.vis * g.rh + 20;
+  return g;
+}
+
+void ChatScreen::actScroll(int n, int vis) {
+  if (_act_sel >= n) _act_sel = n - 1;
+  if (_act_sel < 0) _act_sel = 0;
+  if (_act_sel < _act_top) _act_top = _act_sel;
+  if (_act_sel >= _act_top + vis) _act_top = _act_sel - vis + 1;
+  if (_act_top > n - vis) _act_top = n - vis;
+  if (_act_top < 0) _act_top = 0;
+}
+
 void ChatScreen::drawActionsMenu() {
   GFXcanvas16& c = ui.cv();
   // Full opaque screen only - never leave chat pixels under the menu
@@ -699,15 +721,21 @@ void ChatScreen::drawActionsMenu() {
   int n = buildActionList(labels);
   _nactions = n;
 
-  const int rh = ACT_RH, mw = ACT_MW, mh = n * rh + 20;
-  const int mx = (SCREEN_W - mw) / 2;
-  const int my = STATUS_H + 28;
+  const ActGeo g = actGeo(n);
+  actScroll(n, g.vis);
+  const int rh = g.rh, mw = g.mw, mh = g.mh, mx = g.mx, my = g.my;
 
   c.fillRoundRect(mx, my, mw, mh, 8, C_BG_RAISED);
   c.drawRoundRect(mx, my, mw, mh, 8, C_ACCENT);
   c.setTextSize(1);
-  for (int i = 0; i < n; i++) {
-    int ry = my + 8 + i * rh;
+  // more rows above / below: small arrows at the right edge
+  if (_act_top > 0)
+    c.fillTriangle(mx + mw - 12, my + 7, mx + mw - 8, my + 3, mx + mw - 4, my + 7, C_ACCENT);
+  if (_act_top + g.vis < n)
+    c.fillTriangle(mx + mw - 12, my + mh - 7, mx + mw - 8, my + mh - 3, mx + mw - 4, my + mh - 7, C_ACCENT);
+  for (int r = 0; r < g.vis; r++) {
+    const int i = _act_top + r;
+    int ry = my + 8 + r * rh;
     bool on = (i == _act_sel);
     if (on) c.fillRoundRect(mx + 4, ry - 2, mw - 8, rh - 2, 4, C_BG_ALT);
     c.setTextColor(on ? C_FG : C_FG_DIM);
@@ -1385,8 +1413,7 @@ void ChatScreen::deleteCurrent() {
   int idx = _order[_tab];
   _trk = nullptr;                    // unread tracking pointed at the old tab layout
   if (!ui.deleteChatThread(idx)) return;
-  ui.store.sortByRecent(_order);
-  _norder = ui.store.numThreads();
+  rebuildOrder(-1);
   if (_tab >= _norder) _tab = _norder ? _norder - 1 : 0;
   _scroll = 0;
   beginThreadView();                 // start unread tracking on the tab now shown
@@ -1396,6 +1423,59 @@ void ChatScreen::deleteCurrent() {
 DeckThread* ChatScreen::cur() {
   if (_norder == 0) return nullptr;
   return ui.store.thread(_order[_tab]);
+}
+
+bool ChatScreen::filterMatch(const DeckThread* t) const {
+  if (!t) return false;
+  switch (_filter) {
+    case CF_UNREAD:   return t->unread > 0;
+    case CF_DIRECT:   return t->kind == TK_CONTACT;     // DMs and rooms
+    case CF_CHANNELS: return t->kind == TK_CHANNEL;
+    default:          return true;
+  }
+}
+
+// Tabs = threads passing the filter, newest first. `keep` (a thread index, or
+// -1) always gets a tab: the chat on screen must not vanish under the user
+// when it stops matching (Unread: it was just read). It drops out once the
+// user moves to another tab.
+void ChatScreen::rebuildOrder(int keep) {
+  int all[MD_MAX_THREADS];
+  ui.store.sortByRecent(all);
+  const int n = ui.store.numThreads();
+  _norder = 0;
+  for (int i = 0; i < n; i++)
+    if (all[i] == keep || filterMatch(ui.store.thread(all[i]))) _order[_norder++] = all[i];
+}
+
+void ChatScreen::loadFilter() {
+  _filter_loaded = true;
+  File f = SPIFFS.open(CHAT_FILTER_FILE, "r");
+  if (!f) return;                           // no file: All
+  int v = f.readStringUntil('\n').toInt();
+  f.close();
+  _filter = (v > 0 && v < CF_COUNT) ? (uint8_t)v : CF_ALL;
+}
+
+void ChatScreen::cycleFilter() {
+  _filter = (uint8_t)((_filter + 1) % CF_COUNT);
+  File f = SPIFFS.open(CHAT_FILTER_FILE, "w");
+  if (f) { f.printf("%u\n", (unsigned)_filter); f.close(); }
+  DeckThread* t = cur();
+  if (t && filterMatch(t)) {                // still a match: stay on it
+    const int idx = ui.store.indexOf(t);
+    rebuildOrder(idx);
+    for (int i = 0; i < _norder; i++)
+      if (_order[i] == idx) { _tab = i; break; }
+  } else {                                  // move to the newest chat that matches
+    settleRead();
+    rebuildOrder(-1);
+    _tab = 0;
+    beginThreadView();
+  }
+  char m[40];
+  snprintf(m, sizeof(m), "Chats: %s", FILTER_CHIP[_filter]);
+  ui.toast(m, C_ACCENT);
 }
 
 void ChatScreen::switchTab(int dir) {
@@ -1668,15 +1748,16 @@ void ChatScreen::draw() {
   ui.drawStatusBar("Chat");
 
   // Keep the current tab stable while threads are re-ordered
-  int prev_thread = _norder ? _order[_tab] : -1;
-  ui.store.sortByRecent(_order);
-  _norder = ui.store.numThreads();
+  int prev_thread = (_norder && _tab < _norder) ? _order[_tab] : -1;
+  rebuildOrder(prev_thread);
   if (prev_thread >= 0) {
     for (int i = 0; i < _norder; i++) {
       if (_order[i] == prev_thread) { _tab = i; break; }
     }
   }
   if (_tab >= _norder) _tab = 0;
+  // A chat just appeared in an empty (filtered) list: open it the usual way
+  if (!_trk && cur()) beginThreadView();
 
   DeckThread* t = cur();
   _nhits = 0;
@@ -1690,9 +1771,15 @@ void ChatScreen::draw() {
 
   // ---- messages first (bottom-up), constrained to [CHAT_TOP, CHAT_BOT) ----
   if (!t || t->count == 0) {
+    const char* msg = t ? "No messages yet - say hi!" : FILTER_EMPTY[_filter];
     c.setTextColor(C_FG_FAINT);
-    c.setCursor(70, (CHAT_TOP + CHAT_BOT) / 2);
-    c.print(t ? "No messages yet - say hi!" : "No conversations yet");
+    c.setCursor((SCREEN_W - (int)strlen(msg) * 6) / 2, (CHAT_TOP + CHAT_BOT) / 2);
+    c.print(msg);
+    if (!t && _filter != CF_ALL) {
+      static const char hint[] = "Tap the filter at top left, or / > Show";
+      c.setCursor((SCREEN_W - (int)strlen(hint) * 6) / 2, (CHAT_TOP + CHAT_BOT) / 2 + 14);
+      c.print(hint);
+    }
   } else {
     int y = CHAT_BOT - 4 + _scroll;
     bool dbg_once = true;
@@ -1902,8 +1989,19 @@ void ChatScreen::draw() {
   // ---- tab bar drawn LAST so messages can never cover it ----
   c.fillRect(0, STATUS_H + 1, SCREEN_W, TAB_H, C_BG);
   {
-    int tx = 4;
     c.setTextSize(1);
+    // filter chip first (tap = next filter); filled while a filter is on
+    const char* fl = FILTER_CHIP[_filter];
+    int fw = (int)strlen(fl) * 6 + 10;
+    if (fw < 30) fw = 30;                     // big enough for a finger
+    const bool fon = _filter != CF_ALL;
+    if (fon) c.fillRoundRect(2, STATUS_H + 2, fw, TAB_H - 3, 4, C_CYAN);
+    else     c.drawRoundRect(2, STATUS_H + 2, fw, TAB_H - 3, 4, C_FG_FAINT);
+    c.setTextColor(fon ? C_BG : C_FG_DIM);
+    c.setCursor(2 + (fw - (int)strlen(fl) * 6) / 2, STATUS_H + 5);
+    c.print(fl);
+    _chip_x1 = 2 + fw;
+    int tx = _chip_x1 + 4;
     for (int i = 0; i < _norder && tx < SCREEN_W - 20; i++) {
       DeckThread* tt = ui.store.thread(_order[i]);
       if (!tt) continue;
@@ -1978,8 +2076,8 @@ void ChatScreen::draw() {
                   : "Type a message  (click=newest)");
     else
       c.print(t && t->kind == TK_CHANNEL
-                  ? "Message  (click=quick msgs)"
-                  : "Type a message  (click=quick)");
+                  ? "Message  (click=quick msgs  /=menu)"
+                  : "Type a message  (click=quick  /=menu)");
   } else {
     c.setTextColor(C_FG);
     c.print(shown);
@@ -2224,15 +2322,22 @@ bool ChatScreen::touch(const TouchEvent& e) {
   // ---- long-press actions menu (layout must match drawActionsMenu) ----
   if (_overlay == OV_ACTIONS) {
     if (e.kind == TouchEvent::LONG) return true;
-    if (e.kind != TouchEvent::TAP) return true;
-    const int rh = ACT_RH, mw = ACT_MW;
     int n = _nactions > 0 ? _nactions : 3;
-    const int mh = n * rh + 20;
-    const int mx = (SCREEN_W - mw) / 2;
-    const int my = STATUS_H + 28;
-    if (e.x >= mx && e.x < mx + mw && e.y >= my + 8 && e.y < my + 8 + n * rh) {
-      int i = (e.y - (my + 8)) / rh;
-      if (i >= 0 && i < n) runAction(i);
+    const ActGeo g = actGeo(n);
+    if (e.kind == TouchEvent::DRAG) {         // long menu: drag the rows
+      if (g.vis >= n) return true;
+      _act_drag += e.dy;
+      while (_act_drag >= g.rh)  { _act_drag -= g.rh; if (_act_top > 0) _act_top--; }
+      while (_act_drag <= -g.rh) { _act_drag += g.rh; if (_act_top < n - g.vis) _act_top++; }
+      if (_act_sel < _act_top) _act_sel = _act_top;
+      if (_act_sel >= _act_top + g.vis) _act_sel = _act_top + g.vis - 1;
+      return true;
+    }
+    if (e.kind != TouchEvent::TAP) { _act_drag = 0; return true; }
+    const int rh = g.rh, mw = g.mw, mh = g.mh, mx = g.mx, my = g.my;
+    if (e.x >= mx && e.x < mx + mw && e.y >= my + 8 && e.y < my + 8 + g.vis * rh) {
+      int i = _act_top + (e.y - (my + 8)) / rh;
+      if (i >= 0 && i < n) { _act_sel = i; runAction(i); }
       return true;
     }
     // Tap outside menu box closes
@@ -2290,7 +2395,12 @@ bool ChatScreen::touch(const TouchEvent& e) {
   }
   if (e.kind == TouchEvent::TAP) {
     // tab bar tap: cycle
-    if (e.y < CHAT_TOP && e.y > STATUS_H) { switchTab(1); return true; }
+    // (the filter chip at its left end: next filter)
+    if (e.y < CHAT_TOP && e.y > STATUS_H) {
+      if (e.x <= _chip_x1 + 3) cycleFilter();
+      else switchTab(1);
+      return true;
+    }
     // jump-to-newest pill (a little slack around it for fingers)
     if (_pill_on && e.x >= _pill_x0 - 4 && e.x <= _pill_x1 + 4 &&
         e.y >= _pill_y0 - 4 && e.y < CHAT_BOT) {
