@@ -87,6 +87,22 @@ public:
   void chimeMessage();                      // incoming message; honors Sound
   void chimeBoot();                         // no-op (boot stays quiet)
   void chimeError();                        // honors Sound
+  // Notification tones (Notify.cpp picks one per event). chimeMessage() is the
+  // channel tone; DM and mention have their own. All honor Sound.
+  void chimeDM();
+  void chimeMention();
+
+  // -- WAV clips from the SD card (DeckWav.cpp) --
+  // 8/16-bit PCM, mono or stereo, 8..48 kHz; longer clips are cut at
+  // WAV_MAX_MS. wavPlay() checks the header in one short SD session and
+  // returns false (reason in err) if it can't be played. The clip is then
+  // read into PSRAM in short SD sessions and fed to the speaker without
+  // blocking, from soundPoll() (call it every UI loop). Honors Sound / Volume;
+  // any beep() or chime stops a clip that is still playing.
+  bool wavPlay(const char* path, char* err = nullptr, size_t errsz = 0);
+  void wavStop();
+  bool wavBusy() const { return _wav != nullptr; }
+  void soundPoll();
 
   // -- SD card (shared SPI bus; call sdBegin, use SD, then sdEnd) --
   bool sdBegin();
@@ -98,6 +114,8 @@ private:
   bool gt911Read(uint8_t* buf, uint8_t nbytes);
   void mapRawTouch(int16_t rx, int16_t ry, int16_t& sx, int16_t& sy) const;
   void i2sTone(uint16_t freq, uint16_t ms);
+  struct WavPlay* _wav = nullptr;           // clip being played (PSRAM), nullptr = none
+  bool wavFeed();                           // false = done
 
   SPIClass* _spi = nullptr;                 // HSPI shared bus (display + SD)
   Adafruit_ST7789* _tft = nullptr;
