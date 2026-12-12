@@ -2122,8 +2122,14 @@ void ChatScreen::draw() {
       const int bx = out ? (SCREEN_W - bub_w - 6) : 6;
 
       c.fillRoundRect(bx, by, bub_w, bub_h, 7, out ? C_BUB_OUT : C_BUB_IN);
+      // a line that names us (@mention): orange outline, "@" by its time
+      const bool mention = !out && (m->flags & MF_MENTION);
       if (has_share)
         c.drawRoundRect(bx, by, bub_w, bub_h, 7, C_CYAN);
+      else if (mention) {
+        c.drawRoundRect(bx, by, bub_w, bub_h, 7, C_ORANGE);
+        c.drawRoundRect(bx + 1, by + 1, bub_w - 2, bub_h - 2, 6, C_ORANGE);
+      }
 
       int ty = by + 4;
       if (show_name) {
@@ -2215,6 +2221,10 @@ void ChatScreen::draw() {
       } else {
         c.setCursor(bx + bub_w + 4, by + bub_h - 8);
         c.print(ago);
+        if (mention) {
+          c.setTextColor(C_ORANGE);
+          c.print(" @");
+        }
       }
 
       if (st) {   // right-aligned under the bubble
