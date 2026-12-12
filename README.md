@@ -41,11 +41,13 @@ Rendered at the T-Deck's native 320×240 display resolution.
 - Speech-bubble chat UI at full 320x240 resolution, touch & trackball scrolling
 - Tabbed channels + DM threads, colour-coded usernames
 - Delivery reports (double ticks), send-failure marks, message timestamps
-- Tap a message to quote-reply; tap a message containing a link to show it as a **QR code** for your phone
+- Reply to a message (Message info `r`, or tap the bubble): starts your message with `@[Name]`, the MeshCore app's mention, and replies show a dim quote of the message they answer
+- Tap a message containing a link to show it as a **QR code** for your phone
+- Message box with a text cursor (trackball left/right) and a bytes-left counter that knows each chat's MeshCore limit
 - Emoji rendering (smilies, heart, thumbs-up, fire...)
 - Message history survives reboots (saved to flash)
 - New-message popups, wake-on-message, alert tones with volume control
-- One-tap quick canned messages ("On my way", "OK", "SOS"...) — click the empty compose bar
+- One-tap quick canned messages ("On my way", "OK", "SOS"...) — click the empty compose bar; `e` in the list edits one
 
 **Map**
 - Built-in offline vector map - no tile files or SD card needed
@@ -123,6 +125,7 @@ path are in **FLASHING.md**.
 | Trackball long-press | back |
 | Keyboard | type; enter = send/confirm; backspace/delete edits text; backspace on empty = back |
 | Shift + `$` (in chat) | clear the whole typed line (also: long-press -> Clear typed text) |
+| Trackball left/right (in chat) | with text typed: move the text cursor; with an empty box: switch chats |
 | Touch | tap = select, drag = scroll/pan, swipe right = back |
 | Home screen keys 1-9 | quick-launch apps |
 | Home `a` / **Apps** button | All apps: open any app; `h` or the right-hand button adds/removes it from Home |
