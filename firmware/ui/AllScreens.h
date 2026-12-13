@@ -504,6 +504,7 @@ private:
 
 class SettingsScreen : public Screen {
 public:
+  bool textFieldOpen() const override { return _editing; }
   SettingsScreen(UITask& u) : Screen(u) {}
   void enter() override;
   void draw() override;
@@ -925,6 +926,7 @@ private:
 
 class WifiScreen : public Screen {
 public:
+  bool textFieldOpen() const override { return _editing; }
   WifiScreen(UITask& u) : Screen(u) {}
   void enter() override;
   void draw() override;
@@ -952,6 +954,9 @@ private:
 
 class ChannelsScreen : public Screen {
 public:
+  bool textFieldOpen() const override {
+    return _mode == ADD_NAME || _mode == ADD_KEY || _mode == RENAME || _mode == REKEY;
+  }
   ChannelsScreen(UITask& u) : Screen(u) {}
   void enter() override;
   void draw() override;
