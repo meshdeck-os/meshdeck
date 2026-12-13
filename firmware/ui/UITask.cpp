@@ -2148,11 +2148,14 @@ void UITask::drawStatusBar(const char* title) {
 
   // Software number/symbol layer (Alt+C) is on: letters type numbers, so keep
   // a marker up the whole time, not just the short toast.
+  // Drawn in the middle of the bar, away from the buttons below the corners
+  // (Home's Edit and Apps), with a wide tap zone: tap = back to letters.
   _sym_badge_x = -1;
   if (_sym_shift) {
-    x -= 24;
-    drawSymBadge(x, 3);
-    _sym_badge_x = x;
+    const int bx = (SCREEN_W - 21) / 2;
+    c.fillRect(bx - 3, 0, 27, STATUS_H, C_BG_ALT);   // over a long title
+    drawSymBadge(bx, 3);
+    _sym_badge_x = bx;
   }
 
   // recording a trail (roadmap 14): "REC" when there's room left of the
@@ -2468,6 +2471,10 @@ static uint8_t symMap(uint8_t k) {
 //    status bar). Drags that start there aren't passed to the screen; the lift
 //    still is (so screens can reset their drag state) unless it opened the panel.
 #define QUICK_PANEL_KEY  0x11
+// Tap zone of the "123" badge (centre of the status bar): a thumb aimed at the
+// top edge lands lower, so it reaches down to just above Home's buttons (y 40).
+#define SYM_TAP_BOTTOM   40
+#define SYM_TAP_HALF_W   45
 #define QUICK_SWIPE_TOP  16
 
 // Screens the Quick panel must not open over: leaving the incoming SOS alert
@@ -2628,7 +2635,8 @@ void UITask::dispatchInput() {
     _dirty = true;
   }
   if (has_touch && te.kind == TouchEvent::TAP && _sym_shift && _sym_badge_x >= 0 &&
-      te.y < STATUS_H + 4 && te.x >= _sym_badge_x - 8 && te.x <= _sym_badge_x + 29) {
+      te.y < SYM_TAP_BOTTOM && te.x >= _sym_badge_x + 10 - SYM_TAP_HALF_W &&
+      te.x <= _sym_badge_x + 10 + SYM_TAP_HALF_W) {
     symOff();                                  // tap the "123" badge: back to letters
     toast("letters", C_FG_DIM);
   } else if (has_touch && quickSwipe(te)) {
