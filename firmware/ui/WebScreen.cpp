@@ -83,6 +83,7 @@ void UITask::startRemoteScreen() {
   if (_remote_on) return;
   if (wifiState() != 2) { toast("Connect WiFi first", C_YELLOW); return; }
 
+  Find::webStop();                 // the Find-only listener gives up port 80
   _web = new WebServer(80);
 
   _web->on("/", [this]() {

@@ -3,6 +3,8 @@
 #include "Theme.h"
 #include <helpers/TxtDataHelpers.h>
 #include <SPIFFS.h>
+#include <WiFi.h>
+#include <WebServer.h>
 #include <ctype.h>
 
 // See Find.h.
@@ -94,7 +96,10 @@ bool onDM(UITask& ui, const char* sender, const char* body, const uint8_t* key6)
   return true;
 }
 
+static void webLoop(UITask& ui);
+
 void loop(UITask& ui) {
+  webLoop(ui);
   if (s_pending) {
     s_pending = false;
     StrHelper::strncpy(s_who, s_pending_who, sizeof(s_who));
@@ -127,6 +132,79 @@ void loop(UITask& ui) {
   if (ui.current() == SCR_VOICE) return;   // the call has the speaker
   ui.hw.alarmTone(s_flash ? 2093 : 1568, 160);
   ui.hw.alarmTone(s_flash ? 1568 : 2093, 160);
+}
+
+// ---------------------------------------------------------------- Wi-Fi listener
+// Runs only while: a code word is set, Wi-Fi is connected, and the remote
+// screen (which owns port 80 and has its own Find button) is off.
+
+static const char WEB_PAGE[] PROGMEM = R"HTML(<!doctype html><html><head>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Find my T-Deck</title>
+<style>
+body{background:#0d0f12;color:#cdd6de;font-family:system-ui,sans-serif;text-align:center;margin:0;padding:24px}
+input,button{font-size:20px;padding:12px;border-radius:8px;width:min(320px,90vw);box-sizing:border-box}
+input{border:1px solid #333;background:#11151a;color:#e6edf3;margin:12px 0}
+button{border:0;background:#7a1f1f;color:#fff;cursor:pointer}
+#r{margin-top:16px;min-height:1.5em}
+</style></head><body>
+<h2>Find my T-Deck</h2>
+<p>Enter the Find code word set on the T-Deck to sound its alarm.</p>
+<input id="c" type="password" placeholder="code word" autocomplete="off"><br>
+<button id="b">Sound the alarm</button>
+<div id="r"></div>
+<script>
+const c=document.getElementById('c'),r=document.getElementById('r');
+async function go(){r.textContent='...';
+ try{const x=await fetch('/find',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+  body:'c='+encodeURIComponent(c.value)});r.textContent=await x.text();}catch(e){r.textContent='No answer';}}
+document.getElementById('b').onclick=go;
+c.addEventListener('keydown',e=>{if(e.key==='Enter')go();});
+</script></body></html>)HTML";
+
+static WebServer* s_web = nullptr;
+static uint8_t    s_bad = 0;            // wrong code words in a row
+static uint32_t   s_bad_until = 0;      // refusing until (millis)
+
+void webStop() {
+  if (!s_web) return;
+  s_web->stop();
+  delete s_web;
+  s_web = nullptr;
+}
+
+static void webStart(UITask& ui) {
+  s_web = new WebServer(80);
+  s_web->on("/", HTTP_GET, []() { s_web->send_P(200, "text/html", WEB_PAGE); });
+  s_web->on("/find", HTTP_POST, [&ui]() {
+    if (s_bad_until && (int32_t)(millis() - s_bad_until) < 0) {
+      s_web->send(429, "text/plain", "Too many wrong code words - try again in a minute");
+      return;
+    }
+    s_bad_until = 0;
+    if (isCode(s_web->arg("c").c_str())) {
+      s_bad = 0;
+      request("Wi-Fi");
+      char r[48];
+      int pct = ui.batteryPercent();
+      if (pct >= 0) snprintf(r, sizeof(r), "Alarm on - battery %d%%", pct);
+      else snprintf(r, sizeof(r), "Alarm on");
+      s_web->send(200, "text/plain", r);
+    } else {
+      if (++s_bad >= FIND_WEB_TRIES) { s_bad = 0; s_bad_until = millis() + 60000UL; }
+      s_web->send(403, "text/plain", "Wrong code word");
+    }
+  });
+  s_web->onNotFound([]() { s_web->send(404, "text/plain", "Not found"); });
+  s_web->begin();
+  ui.termLog(C_TERM_SYS, "Find: listening on http://%s/", WiFi.localIP().toString().c_str());
+}
+
+static void webLoop(UITask& ui) {
+  const bool want = strlen(cfg.code) >= FIND_CODE_MIN && ui.wifiState() == 2 && !ui.remoteScreenOn();
+  if (!want) { webStop(); return; }
+  if (!s_web) webStart(ui);
+  s_web->handleClient();
 }
 
 bool flashPhase() { return s_flash; }

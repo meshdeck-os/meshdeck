@@ -9,6 +9,11 @@
  *     broadcast. A blank code word (the default) turns this off. The T-Deck
  *     answers the sender with a short DM ("Find: alarm on, battery 78%").
  *   - Over Wi-Fi: the Find button on the remote screen page (GET /find).
+ *   - Over Wi-Fi without the remote screen: while a code word is set and the
+ *     T-Deck is on Wi-Fi, a tiny Find-only web server listens on port 80
+ *     (http://<address>/). Its page asks for the code word and does nothing
+ *     else; after FIND_WEB_TRIES wrong words it refuses for a minute. It makes
+ *     way for the remote screen (same port), which has its own Find button.
  *
  * The alarm plays a loud two-tone pattern at full volume, even when Sounds is
  * off or the volume is 0, turns the screen on at full brightness, flashes the
@@ -23,6 +28,7 @@
 #define FIND_CODE_LEN 24          // code word + NUL
 #define FIND_CODE_MIN 4           // shorter words are refused (too easy to guess)
 #define FIND_MAX_MS   120000UL    // the alarm stops by itself after 2 minutes
+#define FIND_WEB_TRIES 5          // wrong code words before the listener waits a minute
 
 namespace Find {
 
@@ -44,7 +50,9 @@ void stop(UITask& ui);
 // key prefix (for the reply). True if the message was the code word.
 bool onDM(UITask& ui, const char* sender, const char* body, const uint8_t* key6);
 
-void loop(UITask& ui);            // call every UI loop: starts, sounds, times out
+void loop(UITask& ui);            // call every UI loop: starts, sounds, times out,
+                                  // runs the Wi-Fi listener
+void webStop();                   // free port 80 (before the remote screen starts)
 
 // For FindScreen
 bool flashPhase();
