@@ -19,7 +19,10 @@
 // marks), the bytes-left counter (3 chars at most: limit 167, smallest 126)
 // and the emoji button
 #define EMO_BTN_X  (SCREEN_W - 22)   // emoji button (18 px) in the message bar
-#define EMOJI_KEY  0x05              // Alt+E (Alt+letter arrives as a Ctrl code, like Alt+C = 0x0C)
+#define EMOJI_KEY  0x05              // Shift+Alt+E (the keyboard chip sends a Ctrl code; plain Alt+E is just 'e')
+#define EMOJI_KEY2 '$'               // the $ key (0 printed on it): one press, no modifier.
+                                     // In the picker, $ again types a '$'. With the 123
+                                     // layer on the key types 0 as before.
 #define CNT_R      (EMO_BTN_X - 4)   // right edge of the bytes-left counter
 #define CMP_X      8
 #define CMP_W      (CNT_R - 18 - 8 - 8 - CMP_X)
@@ -2229,7 +2232,7 @@ void ChatScreen::drawEmojiPicker() {
   }
   c.setTextColor(C_FG_FAINT);
   c.setCursor(6, SCREEN_H - 11);
-  c.print(_emo_react ? "enter=react  back=cancel" : "enter=insert  space=add more  back=close");
+  c.print(_emo_react ? "enter=react  back=cancel" : "enter=insert  space=more  $=a $ sign  back=close");
 }
 
 void ChatScreen::draw() {
@@ -2615,7 +2618,7 @@ void ChatScreen::draw() {
   // ---- compose bar ----
   c.fillRect(0, CHAT_BOT, SCREEN_W, INPUT_H, C_BG_RAISED);
   c.setTextSize(1);
-  // emoji button at the right end (tap, or Alt+E)
+  // emoji button at the right end (tap, or the $ key)
   Emo::draw(c, EMO_BTN_X, CHAT_BOT + (INPUT_H - 18) / 2, Emo::find(0x1F642), 18);   // slightly smiling face
 
   c.setCursor(8, CHAT_BOT + 7);
@@ -2741,6 +2744,15 @@ bool ChatScreen::key(uint8_t k) {
   if (_overlay == OV_EMOJI) {
     if (k == 0x0D) { emojiChoose(_emo_sel, false); return true; }
     if (k == ' ' && !_emo_react) { emojiChoose(_emo_sel, true); return true; }
+    if (k == EMOJI_KEY2) {             // $ twice = a plain '$' in the message
+      const bool react = _emo_react;
+      closeEmoji();
+      if (!react) {
+        if (_clen >= composeLimit()) ui.toast("Message is full", C_YELLOW);
+        else { _compose[_clen++] = '$'; _compose[_clen] = 0; }
+      }
+      return true;
+    }
     if (k == 0x1B || k == 0x08 || k == 0x7F || k == '`' || k == EMOJI_KEY) closeEmoji();
     return true;
   }
@@ -2793,7 +2805,7 @@ bool ChatScreen::key(uint8_t k) {
     _canned = -1;   // any other key closes the picker
     return true;
   }
-  if (k == EMOJI_KEY) { openEmoji(false); return true; }   // Alt+E: emoji picker
+  if (k == EMOJI_KEY || k == EMOJI_KEY2) { openEmoji(false); return true; }   // $ or Shift+Alt+E: emoji picker
   if (k == 0x0D) {
     if (_clen == 0 && _pill_on) { jumpNewest(); return true; }  // scrolled up -> newest
     if (_clen == 0) { _canned = 0; return true; }   // empty + enter -> quick messages

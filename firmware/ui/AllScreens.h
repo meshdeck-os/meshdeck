@@ -171,7 +171,7 @@ private:
   bool infoCanResend();
   void infoCopy();                      // c: copy the message text (paste from Quick messages)
   void infoStep(int dir);               // trackball: older (-1) / newer (+1) message
-  // Emoji picker: Alt+E, the smiley in the message bar or Chat actions >
+  // Emoji picker: the $ key (or Shift+Alt+E), the smiley in the message bar or Chat actions >
   // Insert emoji puts one in the message; e in Message info reacts with one.
   bool _emo_react = false;              // picking a reaction for _info_idx
   int  _emo_sel = 0;                    // selected cell
