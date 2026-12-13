@@ -314,8 +314,9 @@ void HomeScreen::draw() {
       c.setCursor(SCREEN_W - 8 - bw - (int)strlen(sv) * 6, 8);
       c.print(sv);
     }
-    // Home has no status bar, so show the 123-layer chip under the battery
-    ui.drawSymBadge(SCREEN_W - 8 - 21, 30);   // below the time-left line
+    // Home has no status bar: the 123-layer chip goes centred above the clock,
+    // clear of Edit and Apps (tap it, or the clock, for letters)
+    ui.drawSymBadge((SCREEN_W - 21) / 2, 2);
     int bars = ui.meshBars();
     for (int i = 0; i < 4; i++) {
       int bh = 3 + i * 3;

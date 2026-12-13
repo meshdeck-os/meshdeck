@@ -2155,7 +2155,6 @@ void UITask::drawStatusBar(const char* title) {
     const int bx = (SCREEN_W - 21) / 2;
     c.fillRect(bx - 3, 0, 27, STATUS_H, C_BG_ALT);   // over a long title
     drawSymBadge(bx, 3);
-    _sym_badge_x = bx;
   }
 
   // recording a trail (roadmap 14): "REC" when there's room left of the
@@ -2173,7 +2172,8 @@ void UITask::drawStatusBar(const char* title) {
 }
 
 void UITask::drawSymBadge(int x, int y) {
-  if (!_sym_shift) return;
+  if (!_sym_shift) { _sym_badge_x = -1; return; }
+  _sym_badge_x = x;                  // tap zone (dispatchInput) is centred on it
   GFXcanvas16& c = cv();
   c.fillRoundRect(x, y, 21, 12, 3, C_CYAN);
   c.setTextSize(1);
