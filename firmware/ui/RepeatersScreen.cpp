@@ -1357,6 +1357,23 @@ bool RepeatersScreen::touch(const TouchEvent& e) {
   if (_mode == MODE_SCAN && _ts.touch(e, _htop, _hsel, _nh, SC_VIS, SC_ROW_H)) return true;
   if (_mode == MODE_ADMIN && _tab == TAB_NEIGH &&
       _ts.touch(e, _nbtop, _nbsel, _nbn, NB_VIS, NB_ROW_H)) return true;
+  // Tap a row to pick it, tap the picked row again to open it (as Enter does)
+  if (_mode == MODE_LIST && e.kind == TouchEvent::TAP && _n > 0) {
+    if (e.y < RP_TOP || e.y >= RP_TOP + RP_VIS * RP_ROW_H) return false;
+    const int idx = _top + (e.y - RP_TOP) / RP_ROW_H;
+    if (idx >= _n) return false;
+    if (idx == _sel) key(0x0D);
+    else _sel = idx;
+    return true;
+  }
+  if (_mode == MODE_SCAN && e.kind == TouchEvent::TAP && _nh > 0) {
+    if (e.y < SC_TOP || e.y >= SC_TOP + SC_VIS * SC_ROW_H) return false;
+    const int idx = _htop + (e.y - SC_TOP) / SC_ROW_H;
+    if (idx >= _nh) return false;
+    if (idx == _hsel) openHit();
+    else _hsel = idx;
+    return true;
+  }
   // Admin tabs can be tapped; everything else keeps the default (swipe = back)
   if (_mode != MODE_ADMIN || e.kind != TouchEvent::TAP) return false;
   if (e.y < AD_TAB_Y - 4 || e.y > AD_TAB_Y + AD_TAB_H + 4) return false;
