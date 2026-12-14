@@ -2619,7 +2619,16 @@ void ChatScreen::draw() {
   c.fillRect(0, CHAT_BOT, SCREEN_W, INPUT_H, C_BG_RAISED);
   c.setTextSize(1);
   // emoji button at the right end (tap, or the $ key)
-  Emo::draw(c, EMO_BTN_X, CHAT_BOT + (INPUT_H - 18) / 2, Emo::find(0x1F642), 18);   // slightly smiling face
+  // A plain grey outline face, so it reads as a button and not as a message
+  {
+    const int fx = EMO_BTN_X + 9, fy = CHAT_BOT + INPUT_H / 2;
+    c.drawCircle(fx, fy, 7, C_FG_DIM);
+    c.drawPixel(fx - 3, fy - 2, C_FG_DIM);
+    c.drawPixel(fx + 3, fy - 2, C_FG_DIM);
+    c.drawPixel(fx - 3, fy + 2, C_FG_DIM);              // smile: a shallow curve
+    c.drawFastHLine(fx - 2, fy + 3, 5, C_FG_DIM);
+    c.drawPixel(fx + 3, fy + 2, C_FG_DIM);
+  }
 
   c.setCursor(8, CHAT_BOT + 7);
   // Room backlog: block compose hint while syncing
