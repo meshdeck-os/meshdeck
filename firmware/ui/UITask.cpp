@@ -1,4 +1,5 @@
 #include "UITask.h"
+#include "../AsyncSave.h"
 #include "../Battery.h"
 #include "../MyMesh.h"
 #include "AllScreens.h"
@@ -2401,6 +2402,7 @@ void UITask::loop() {
     }
   }
 
+  AsyncSave::userActiveAt(hw.lastActivityMillis());   // background saves wait while you type
   store.loop();
   // notification WAV clip from SD (Notify.cpp): next slice + speaker refill;
   // voice (beta) takes the speaker over at once
