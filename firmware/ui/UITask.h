@@ -442,6 +442,7 @@ public:
   // remote screen: mirror the display to a browser over WiFi and accept input
   void startRemoteScreen();
   void stopRemoteScreen();
+  void remoteScreenPoll();      // sends the current frame a slice at a time (WebScreen.cpp)
   bool remoteScreenOn() const { return _remote_on; }
   static bool loadBluetoothOn();      // /bluetooth.cfg (read at boot by main.cpp too)
   const char* remoteScreenURL();
