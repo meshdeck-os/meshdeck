@@ -38,6 +38,10 @@ void recover(fs::FS& fs, const char* path);
 // chunks while someone is typing (but no longer than a minute per file).
 void userActiveAt(uint32_t ms);
 
+// Called first at a restart, so saves that are scheduled but not yet handed
+// over (e.g. MyMesh's lazy contacts save) can still be queued.
+void setRestartHook(void (*fn)());
+
 // Wait (up to timeout_ms) until every queued save is on flash.
 void flush(uint32_t timeout_ms = 10000);
 

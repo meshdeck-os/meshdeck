@@ -1,5 +1,6 @@
 #include "MyMesh.h"
 #include "Battery.h"
+#include "AsyncSave.h"
 
 #include <Arduino.h> // needed for PlatformIO
 #include <Mesh.h>
@@ -112,6 +113,13 @@
 #define DIRECT_SEND_PERHOP_FACTOR       6.0f
 #define DIRECT_SEND_PERHOP_EXTRA_MILLIS 250
 #define LAZY_CONTACTS_WRITE_DELAY       5000
+// A contact heard again only changes its "last heard" time and advert
+// timestamp, yet each one used to rewrite the whole contacts file (~50 KB)
+// 5 s later: about once a minute on a busy mesh. Those are batched into one
+// save at most every 5 minutes (the next advert refreshes them anyway, and
+// a restart saves them first). New contacts, path changes and edits still
+// save after LAZY_CONTACTS_WRITE_DELAY.
+#define LAZY_ADVERT_WRITE_DELAY         (5UL * 60UL * 1000UL)
 
 #define PUBLIC_GROUP_PSK                "izOH6cXN6mrJ5e26oRXNcg=="
 
@@ -399,7 +407,9 @@ void MyMesh::onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path
     p->path_len = mesh::Packet::copyPath(p->path, path, path_len);
   }
 
-  if (!is_new) dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY); // only schedule lazy write for contacts that are in contacts[]
+  // only schedule lazy write for contacts that are in contacts[]; a save
+  // already due sooner is kept
+  if (!is_new && !dirty_contacts_expiry) dirty_contacts_expiry = futureMillis(LAZY_ADVERT_WRITE_DELAY);
 }
 
 static int sort_by_recent(const void *a, const void *b) {
@@ -1445,8 +1455,25 @@ MyMesh::MyMesh(mesh::Radio &radio, mesh::RNG &rng, mesh::RTCClock &rtc, SimpleMe
 #endif
 }
 
+static MyMesh* s_mesh_for_restart = nullptr;
+
+// Before a restart: save contact changes that are still waiting (AsyncSave
+// then writes them before the chip resets).
+static void saveDirtyContactsOnRestart() {
+  if (s_mesh_for_restart) s_mesh_for_restart->saveDirtyContacts();
+}
+
+void MyMesh::saveDirtyContacts() {
+  if (dirty_contacts_expiry) {
+    saveContacts();
+    dirty_contacts_expiry = 0;
+  }
+}
+
 void MyMesh::begin(bool has_display) {
   BaseChatMesh::begin();
+  s_mesh_for_restart = this;
+  AsyncSave::setRestartHook(saveDirtyContactsOnRestart);
 
   if (!_store->loadMainIdentity(self_id)) {
     self_id = radio_new_identity(); // create new random identity

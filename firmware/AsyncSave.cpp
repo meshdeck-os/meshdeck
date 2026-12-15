@@ -118,7 +118,17 @@ static void saveTask(void*) {
   }
 }
 
-static void onRestart() { flush(10000); }
+static void (*s_restart_hook)() = nullptr;
+static bool start();
+void setRestartHook(void (*fn)()) {
+  s_restart_hook = fn;
+  start();                                     // registers the shutdown handler now
+}
+
+static void onRestart() {
+  if (s_restart_hook) s_restart_hook();
+  flush(10000);
+}
 
 static bool start() {
   if (s_task) return true;
@@ -211,6 +221,7 @@ bool submit(fs::FS& fs, const char* path, uint8_t* buf, size_t len) {
   free(buf);
   return false;
 }
+void setRestartHook(void (*)()) {}
 void flush(uint32_t) {}
 void hold() {}
 void release() {}

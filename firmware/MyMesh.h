@@ -235,6 +235,7 @@ public:
   void saveChannels() { _store->saveChannels(this); }   // persist group channels (used by the Channels UI)
   // helpers, short-cuts
   void saveContacts();
+  void saveDirtyContacts();   // saves now if a lazy contacts save is waiting
 
 #if ENV_INCLUDE_GPS == 1
   void applyGpsPrefs() {
