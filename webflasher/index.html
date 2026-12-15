@@ -28,17 +28,29 @@
   h2 { font-size: 16px; color: var(--fg); margin: 0 0 12px; }
   ol, ul { margin: 0; padding-left: 22px; color: var(--dim); font-size: 14px; line-height: 1.8; }
   li b { color: var(--fg); font-weight: 600; }
-  .btnrow { display: flex; align-items: center; gap: 14px; margin: 18px 0 6px; }
+  .btnrow { display: flex; align-items: center; gap: 14px; margin: 18px 0 6px; flex-wrap: wrap; }
   esp-web-install-button::part(button) {
     background: var(--accent); color: #0a0c10; font-family: inherit;
     font-size: 16px; font-weight: 700; border: none; border-radius: 10px;
     padding: 14px 28px; cursor: pointer;
   }
   esp-web-install-button::part(button):hover { background: #66b0ff; }
+  .linkbtn { display: inline-block; background: var(--raised); color: var(--fg);
+    border: 1px solid var(--faint); border-radius: 10px; padding: 13px 26px;
+    font-weight: 700; font-size: 15px; text-decoration: none; }
+  .linkbtn:hover { border-color: var(--accent); color: var(--accent); }
+  .small esp-web-install-button::part(button) {
+    background: var(--raised); color: var(--fg); border: 1px solid var(--faint);
+    font-size: 14px; font-weight: 600; padding: 10px 18px;
+  }
+  .small esp-web-install-button::part(button):hover { border-color: var(--accent); color: var(--accent); }
   .note { font-size: 13px; color: var(--faint); margin-top: 14px; line-height: 1.6; }
   .warn { border-left: 3px solid var(--yellow); padding: 10px 14px; background: var(--raised);
           border-radius: 0 8px 8px 0; font-size: 13px; color: var(--dim); margin-top: 16px; line-height: 1.7; }
   .warn b { color: var(--yellow); }
+  .tip { border-left: 3px solid var(--green); padding: 10px 14px; background: var(--raised);
+         border-radius: 0 8px 8px 0; font-size: 13px; color: var(--dim); margin: 0 0 16px; line-height: 1.7; }
+  .tip b { color: var(--green); }
   .tag { display: inline-block; background: var(--raised); border: 1px solid var(--faint);
          border-radius: 6px; padding: 2px 10px; font-size: 12px; color: var(--dim); margin-right: 6px; }
   code { background: var(--raised); padding: 1px 6px; border-radius: 4px; font-size: 13px; color: var(--green); }
@@ -66,19 +78,30 @@
     </esp-web-install-button>
   </div>
 
-  <p class="note">Flashing erases the previous firmware but keeps nothing back:
-  your MeshCore identity and contacts are preserved if the device already ran
-  MeshCore-based firmware.</p>
+  <p class="note">Leave <b>Erase device</b> unticked (the checkbox the flasher shows) to keep your
+  node name, contacts, channels and messages. Tick it only for a clean start.</p>
 </div>
 
 <div class="card">
-  <h2>Beta channel <span class="tag">experimental</span></h2>
-  <p class="sub">Early builds with in-progress features (currently: audio / voice
-  proof-of-concept). Rougher and may be unstable &mdash; for testers who want to
-  help. The stable build above is the safe default.</p>
+  <h2>Nightly <span class="tag">preview</span></h2>
+  <p class="sub">Features on their way into MeshDeck, before they're merged (currently Phase 1:
+  emoji and reactions, chat filters, a text cursor and Reply, notification tones and quiet hours).
+  For testers &mdash; expect rough edges.</p>
   <div class="btnrow">
+    <a class="linkbtn" href="https://foremanjf80.github.io/meshdeck/">Open the nightly &rarr;</a>
+  </div>
+  <p class="note">Built and maintained by co-maintainer foremanjf80. The nightly page has its own
+  notes, screenshots and a one-click flasher; upgrading keeps your node and contacts.</p>
+</div>
+
+<div class="card">
+  <h2>Voice <span class="tag">proof-of-concept</span></h2>
+  <p class="sub">An experimental push-to-talk build. Honestly rough: short clips, one hop only, and
+  the audio stays low quality in both Raw and Codec2 whatever the mic gain. Here for the curious and
+  for contributors &mdash; not something most people need yet.</p>
+  <div class="btnrow small">
     <esp-web-install-button manifest="manifest-beta.json">
-      <button slot="activate">Flash MeshDeck (beta)</button>
+      <button slot="activate">Flash the voice build</button>
       <span slot="unsupported" class="unsupported" style="display:inline">
         This browser can't flash devices &mdash; use Chrome or Edge on a computer.
       </span>
@@ -88,8 +111,10 @@
 
 <div class="card">
   <h2>How to flash</h2>
+  <div class="tip">Already running MeshDeck? Before a clean reflash, <b>Settings &rarr; Back up to SD card</b>
+  saves your identity, contacts, channels and settings; <b>Restore from SD card</b> brings them back.</div>
   <ol>
-    <li>Plug the T-Deck into this computer with a <b>USB-C data cable</b> and switch it <b>on</b>.</li>
+    <li>Plug the T-Deck into this computer with a <b>USB-C data cable</b> (not a charge-only one) and switch it <b>on</b>.</li>
     <li>Click <b>Flash MeshDeck</b> above, pick the serial port, choose <b>Install</b>.</li>
     <li>Wait ~1 minute. The device reboots into MeshDeck when done.</li>
   </ol>
@@ -109,14 +134,26 @@
 </div>
 
 <div class="card">
-  <h2>Update later from an SD card (no computer)</h2>
+  <h2>Update later (no re-flash)</h2>
+  <p class="sub">Once MeshDeck is running, update it in place &mdash; your node and contacts stay put.</p>
   <ol>
-    <li><a href="meshdeck.bin" download="firmware.bin"><b>Download the latest firmware</b></a> (your browser saves it as <code>firmware.bin</code>).</li>
-    <li>Copy it to the root of a <b>FAT32</b> SD card and insert the card.</li>
-    <li>On the device: <b>Settings &rarr; Update firmware from SD</b>. It flashes and reboots.</li>
+    <li><b>Over WiFi (easiest):</b> on the device, <b>Settings &rarr; Update firmware</b> shows a web
+    address and a 6-digit code. Open that address in a browser on the same WiFi, enter the code, and
+    pick <code>meshdeck.bin</code>.</li>
+    <li><b>From an SD card:</b> <a href="meshdeck.bin" download="firmware.bin">download the firmware</a>
+    (saved as <code>firmware.bin</code>), copy it to the root of a <b>FAT32</b> card, insert it, then
+    <b>Settings &rarr; Update firmware</b> and press <b>S</b> to install <code>/firmware.bin</code>.</li>
   </ol>
-  <div class="warn"><b>First install must use the flasher above.</b> SD updates only work
-  once MeshDeck is already running &mdash; a bare device has nothing on it yet to read the card.</div>
+  <div class="warn"><b>First install must use the flasher at the top.</b> In-place updates only work
+  once MeshDeck is already running &mdash; a bare device has nothing on it yet.</div>
+</div>
+
+<div class="card">
+  <h2>Manual install (no Chrome or Edge)</h2>
+  <p class="sub">Prefer the command line, or on a browser without Web Serial?
+  <a href="meshdeck-full.bin" download>Download <code>meshdeck-full.bin</code></a> and flash it at
+  offset <code>0x0</code> with esptool:</p>
+  <p class="note"><code>esptool.py --chip esp32s3 write_flash 0x0 meshdeck-full.bin</code></p>
 </div>
 
 <footer>
