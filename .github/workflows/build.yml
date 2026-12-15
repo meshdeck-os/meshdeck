@@ -72,6 +72,7 @@ jobs:
         run: |
           mkdir -p site
           cp webflasher/index.html webflasher/manifest.json webflasher/manifest-beta.json site/
+          python3 tools/stamp_manifests.py site platformio.local.ini
           cp meshdeck-full.bin site/
           cp meshdeck.bin site/          # app image for SD-card updates (firmware.bin)
           # beta channel (only present if the beta build succeeded)
