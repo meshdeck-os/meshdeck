@@ -392,6 +392,57 @@ void DeckHW::mapRawTouch(int16_t rx, int16_t ry, int16_t& sx, int16_t& sy) const
   if (sy < 0) sy = 0; if (sy >= SCREEN_H) sy = SCREEN_H - 1;
 }
 
+// Stuck-touch guard. Now and then the GT911 keeps reporting a touch that
+// isn't there (it calibrates at power-on, so something resting on the glass
+// then can leave a "ghost"). The ghost never lifts, so every real touch
+// arrives as a second finger, a pinch, and taps and drags stop working until
+// the T-Deck is switched off and on. A point that stays within GHOST_R raw
+// pixels of one spot for GHOST_MS is taken as stuck: it is dropped from every
+// report, and the real finger is handled as a single touch again. The guard
+// clears as soon as the chip reports no touch at all. The only cost: a finger
+// held perfectly still for GHOST_MS is ignored until it lifts, and a tap on
+// the ghost's exact spot does nothing while the ghost is there.
+#define GHOST_MS 10000
+#define GHOST_R  8
+
+uint8_t DeckHW::ghostFilter(uint8_t* buf, uint8_t n) {
+  if (n == 0) {                        // nothing on the glass: no ghost
+    _ghost = false;
+    _gc_ms = 0;
+    return 0;
+  }
+  int16_t rx[2], ry[2];
+  for (uint8_t i = 0; i < n; i++) {
+    rx[i] = buf[2 + i * 8] | (buf[3 + i * 8] << 8);
+    ry[i] = buf[4 + i * 8] | (buf[5 + i * 8] << 8);
+  }
+  if (!_ghost) {
+    // follow the oldest point that hasn't moved; start over if none is near
+    uint32_t now = millis();
+    bool near = false;
+    for (uint8_t i = 0; i < n && _gc_ms; i++)
+      if (abs(rx[i] - _gc_rx) <= GHOST_R && abs(ry[i] - _gc_ry) <= GHOST_R) near = true;
+    if (!near) { _gc_rx = rx[0]; _gc_ry = ry[0]; _gc_ms = now ? now : 1; }
+    else if (now - _gc_ms >= GHOST_MS) {
+      _ghost = true;
+      _ghost_rx = _gc_rx; _ghost_ry = _gc_ry;
+      mapRawTouch(_ghost_rx, _ghost_ry, _ghost_sx, _ghost_sy);
+      _ghosts++;
+      Serial.printf("touch: dropping a stuck point at %d,%d\n", _ghost_sx, _ghost_sy);
+    }
+    if (!_ghost) return n;
+  }
+  // drop the ghost; move a remaining point into the first slot
+  uint8_t kept = 0;
+  for (uint8_t i = 0; i < n; i++) {
+    if (abs(rx[i] - _ghost_rx) <= GHOST_R && abs(ry[i] - _ghost_ry) <= GHOST_R) continue;
+    if (kept != i) memcpy(buf + 1 + kept * 8, buf + 1 + i * 8, 8);
+    kept++;
+  }
+  buf[0] = (buf[0] & 0xF0) | kept;
+  return kept;
+}
+
 bool DeckHW::readTouch(TouchEvent& ev) {
   ev.kind = TouchEvent::NONE;
   if (_touch_addr == 0) return false;
@@ -400,6 +451,7 @@ bool DeckHW::readTouch(TouchEvent& ev) {
   bool fresh = gt911Read(buf, 17);
   uint8_t n = fresh ? (buf[0] & 0x0F) : 0;
   if (n > 2) n = 2;
+  if (fresh) n = ghostFilter(buf, n);
 
   if (n >= 2) {
     int16_t ax, ay, bx, by;
