@@ -2244,6 +2244,7 @@ void UITask::loop() {
   store.loop();
   CovLog::tick();                          // coverage log: write a batch to SD when due
   if (_web) _web->handleClient();          // remote screen web server
+  remoteScreenPoll();                      // ...and the frame it is sending
   if (_cur == SCR_FILES)                   // SD file manager: time-sliced card work
     static_cast<FilesScreen*>(_screens[SCR_FILES])->poll();
   if (_cur == SCR_UPDATE)                  // firmware update: SD slices, restart when done
