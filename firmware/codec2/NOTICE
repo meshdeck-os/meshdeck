@@ -12,3 +12,10 @@ Codec2 copyright and authorship remain with David Rowe and the Codec2
 contributors. This code is not licensed under the MeshDeck MIT license.
 
 Upstream: http://rowetel.com/codec2.html
+
+MeshDeck additions: src/codebook.c and src/codebookd.c were generated from
+the codebook/*.txt tables in this directory with Codec2's own
+src/generate_codebook.c (as upstream's CMake build does), for the extra
+Codec2 modes in the beta voice self-test. flash/*.c are small MeshDeck
+wrappers that compile some generated codebook files with their tables const
+(kept in flash, not internal RAM).

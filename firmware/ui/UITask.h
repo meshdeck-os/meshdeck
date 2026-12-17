@@ -420,6 +420,9 @@ public:
   // call, or voice heard in the last few seconds. No notification sounds then.
   bool voiceBusy();
   void openTelemetry(const ContactInfo& c);      // Contacts -> Telemetry (sends a request)
+#ifdef MESHDECK_BETA
+  bool startVoiceSelfTest();                    // Settings -> Voice self-test
+#endif
   TraceResult trace;
 
   // repeater console (CLI responses from repeaters)

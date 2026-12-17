@@ -51,6 +51,17 @@ public:
                    int16_t* pcm16_out, size_t max_samples);
 
   int bytesPerFrame() const { return _bpf; }
+  int bitsPerFrame()  const { return _bits; }
+
+  // The call's 16 <-> 8 kHz conversion, shared with the voice self-test so its
+  // other Codec2 modes hear exactly what a call would feed the codec.
+  static void downsample16to8(const int16_t* in16, int n16, int16_t* out8);
+  static void upsample8to16(const int16_t* in8, int n8, int16_t* out16);
+
+  // Voice self-test only (any compiled-in mode): codec2_create with its state
+  // forced into PSRAM, the same way begin() does. Free with codec2_destroy.
+  // Stack-heavy (~13 KB): call it on a large task stack.
+  static struct CODEC2* createInPsram(int mode);
 
 private:
   struct CODEC2* _c2 = nullptr;
@@ -64,9 +75,6 @@ private:
 
   int      _frame_count = 0;
   size_t   _pkt_len = 0;
-
-  void downsample16to8(const int16_t* in16, int n16, int16_t* out8);
-  void upsample8to16(const int16_t* in8, int n8, int16_t* out16);
 };
 
 #endif // MESHDECK_BETA

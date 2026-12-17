@@ -131,6 +131,11 @@ public:
   bool sendVoiceToContact(const ContactInfo& to, const uint8_t* data, size_t len,
                         bool eos, bool is_retx = false, uint32_t* out_tag = nullptr);
   bool sendVoiceToChannel(const mesh::GroupChannel& ch, const uint8_t* data, size_t len, bool eos);
+#ifdef MESHDECK_BETA
+  // Voice self-test: MeshCore's own time-on-air estimate (ms) for a raw packet
+  // of raw_len bytes at the radio's current SF/BW/CR/preamble.
+  uint32_t estAirtimeMs(int raw_len) { return _radio ? _radio->getEstAirtimeFor(raw_len) : 0; }
+#endif
 
   // Room/repeater login: sendLogin + track pending so UI gets onLoginResult
   int loginWithPassword(const ContactInfo& recipient, const char* password,

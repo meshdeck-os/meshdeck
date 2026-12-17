@@ -196,7 +196,14 @@ UITask::UITask(mesh::MainBoard* board, BaseSerialInterface* serial)
   _qr_url[0] = 0;
 }
 
+#ifdef MESHDECK_BETA
+void voiceReserveStackAtBoot();   // VoiceScreen.cpp
+#endif
+
 void UITask::earlyInit() {
+#ifdef MESHDECK_BETA
+  voiceReserveStackAtBoot();      // before radio, BLE and WiFi split internal RAM up
+#endif
   // load settings early (SPIFFS not up yet -> defaults; re-loaded in begin())
   set.magic = DECKSET_MAGIC;
   set.brightness = 255;
@@ -2025,6 +2032,23 @@ bool UITask::startVoiceCall(const ContactInfo& to) {
 #endif
 }
 
+#ifdef MESHDECK_BETA
+bool UITask::startVoiceSelfTest() {
+  VoiceScreen* vs = static_cast<VoiceScreen*>(_screens[SCR_VOICE]);
+  if (!vs) {
+    toast("Voice unavailable", C_RED);
+    return false;
+  }
+  if (vs->isInCall() || vs->hasIncomingCall()) {
+    toast("Finish the call first", C_YELLOW);
+    return false;
+  }
+  vs->openSelfTest();
+  go(SCR_VOICE);   // enter() sees self-test mode
+  return true;
+}
+#endif
+
 void UITask::repLog(const char* from, const char* text) {
   // Local/system console line (e.g. ">") - shown on the open console only
   char fbuf[32], tbuf[72];
@@ -2438,6 +2462,7 @@ void UITask::loop() {
       vs->pollPTT();
       vs->pollRxPlayback();  // ensures c2dec is alive while listening
     }
+    if (vs && _cur == SCR_VOICE) vs->pollSelfTest();  // no-op unless self-test mode
   }
 #endif
 
