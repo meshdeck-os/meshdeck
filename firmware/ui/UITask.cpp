@@ -513,12 +513,14 @@ void UITask::go(ScreenId id) {
   if (_screens[_cur]) _screens[_cur]->leave();
   if (_stack_len < 8) _stack[_stack_len++] = _cur;
   _cur = id;
+  _sym_badge_x = -1;                 // drawn again by the new screen's status bar
   _screens[_cur]->enter();
   _dirty = true;
 }
 
 void UITask::back() {
   if (_screens[_cur]) _screens[_cur]->leave();
+  _sym_badge_x = -1;                 // drawn again by the next screen's status bar
   if (_stack_len > 0) {
     _cur = _stack[--_stack_len];
     _screens[_cur]->enter();
@@ -2193,9 +2195,13 @@ void UITask::drawStatusBar(const char* title) {
 
   // Software number/symbol layer (Alt+C) is on: letters type numbers, so keep
   // a marker up the whole time, not just the short toast.
+  // Drawn in the middle of the bar, away from the buttons below the corners
+  // (Home's Edit and Apps), with a wide tap zone: tap = back to letters.
+  _sym_badge_x = -1;
   if (_sym_shift) {
-    x -= 24;
-    drawSymBadge(x, 3);
+    const int bx = (SCREEN_W - 21) / 2;
+    c.fillRect(bx - 3, 0, 27, STATUS_H, C_BG_ALT);   // over a long title
+    drawSymBadge(bx, 3);
   }
 
   // recording a trail (roadmap 14): "REC" when there's room left of the
@@ -2213,7 +2219,8 @@ void UITask::drawStatusBar(const char* title) {
 }
 
 void UITask::drawSymBadge(int x, int y) {
-  if (!_sym_shift) return;
+  if (!_sym_shift) { _sym_badge_x = -1; return; }
+  _sym_badge_x = x;                  // tap zone (dispatchInput) is centred on it
   GFXcanvas16& c = cv();
   c.fillRoundRect(x, y, 21, 12, 3, C_CYAN);
   c.setTextSize(1);
@@ -2511,6 +2518,10 @@ static uint8_t symMap(uint8_t k) {
 //    status bar). Drags that start there aren't passed to the screen; the lift
 //    still is (so screens can reset their drag state) unless it opened the panel.
 #define QUICK_PANEL_KEY  0x11
+// Tap zone of the "123" badge (centre of the status bar): a thumb aimed at the
+// top edge lands lower, so it reaches down to just above Home's buttons (y 40).
+#define SYM_TAP_BOTTOM   40
+#define SYM_TAP_HALF_W   45
 #define QUICK_SWIPE_TOP  16
 
 // Screens the Quick panel must not open over: leaving the incoming SOS alert
@@ -2554,6 +2565,7 @@ void UITask::dispatchInput() {
   // number/symbol. (Settings text fields also toggle it with the trackball.)
   if (k == 0x0C) {
     _sym_shift = !_sym_shift;
+    _sym_field = false;
     toast(_sym_shift ? "123 / symbols ON" : "letters", _sym_shift ? C_ACCENT : C_FG_DIM);
     _dirty = true;
     k = 0;
@@ -2567,6 +2579,9 @@ void UITask::dispatchInput() {
   if (!has_touch && _inj_tap) {
     te.kind = TouchEvent::TAP; te.x = _inj_x; te.y = _inj_y; has_touch = true; _inj_tap = false;
   }
+
+  // A layer the trackball switched on in a text field ends with the field.
+  if (_sym_field && _sym_shift && !(_screens[_cur] && _screens[_cur]->textFieldOpen())) symOff();
 
   if (!hw.isDisplayOn()) {
     if (k || nv != NAV_NONE || has_touch) {
@@ -2666,7 +2681,12 @@ void UITask::dispatchInput() {
     if (!used && nv == NAV_BACK) back();   // trackball press-and-hold = back
     _dirty = true;
   }
-  if (has_touch && quickSwipe(te)) {
+  if (has_touch && te.kind == TouchEvent::TAP && _sym_shift && _sym_badge_x >= 0 &&
+      te.y < SYM_TAP_BOTTOM && te.x >= _sym_badge_x + 10 - SYM_TAP_HALF_W &&
+      te.x <= _sym_badge_x + 10 + SYM_TAP_HALF_W) {
+    symOff();                                  // tap the "123" badge: back to letters
+    toast("letters", C_FG_DIM);
+  } else if (has_touch && quickSwipe(te)) {
     _dirty = true;
   } else if (has_touch) {
     used = s->touch(te);

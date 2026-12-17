@@ -40,6 +40,10 @@ public:
   virtual bool nav(NavEvent e) { return false; }
   virtual bool touch(const TouchEvent& e) { return false; }
   virtual void tick1s() {}
+  /** True while a text field is open for typing. A number/symbol layer that
+   *  the trackball switched on in a field goes back to letters once this is
+   *  false again (the field closed, or another screen came up). */
+  virtual bool textFieldOpen() const { return false; }
 protected:
   UITask& ui;
 };
@@ -438,7 +442,10 @@ public:
   bool lockShowing() const;            // the lock is covering the current screen
 
   // number/symbol entry layer (works regardless of the keyboard chip's alt key)
-  void toggleSym() { _sym_shift = !_sym_shift; _dirty = true; }
+  // Trackball in a text field (up = 123, down = letters). Switched on this way,
+  // the layer ends with the field; Alt+C turns it on until Alt+C again.
+  void toggleSym() { _sym_shift = !_sym_shift; _sym_field = _sym_shift; _dirty = true; }
+  void symOff() { _sym_shift = false; _sym_field = false; _dirty = true; }
   bool symShift() const { return _sym_shift; }
   void drawSymBadge(int x, int y);   // "123" chip (21x12) while the layer is on
 
@@ -593,6 +600,8 @@ private:
 
   // number/symbol layer state (see dispatchInput)
   bool _sym_shift = false;
+  bool _sym_field = false;          // the layer came from a text field's trackball
+  int16_t _sym_badge_x = -1;        // status bar "123" badge (tap = letters), -1 = not shown
 
   // NTP clock sync over WiFi
   bool _ntp_started = false;

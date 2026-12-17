@@ -4,6 +4,7 @@
  */
 #include "UITask.h"
 #include "MapOverlay.h"
+#include "QuickReplies.h"
 #include <helpers/ContactInfo.h>
 
 // ---------------------------------------------------------------- Home
@@ -103,6 +104,12 @@ private:
   int _scroll = 0;           // px from bottom
   char _compose[MD_TEXT_LEN];
   int _clen = 0;
+  int _cur = 0;              // text cursor: byte offset in _compose (LineEdit.h)
+  int _cview = 0;            // first byte shown in the message box
+  int  composeLimit();       // bytes MeshCore can send in this chat
+  int  insertCompose(const char* s, int n, bool toast_if_cut);   // at the cursor, within the limit
+  void insertMention(int msg_idx, bool at_start);   // "@[Name] " for a message's sender
+  bool senderFullName(DeckThread* t, DeckMsg* m, char* out, size_t sz);
   // backspace acceleration (#16): sustained fast deletes remove whole words
   uint32_t _bs_last = 0;
   int _bs_run = 0;
@@ -120,7 +127,7 @@ private:
   char    _add_name[32] = {0};
 
   // Long-press UI
-  enum Overlay : uint8_t { OV_NONE = 0, OV_ACTIONS, OV_PICK_CONTACT, OV_MSG_INFO, OV_DELETE };
+  enum Overlay : uint8_t { OV_NONE = 0, OV_ACTIONS, OV_PICK_CONTACT, OV_MSG_INFO, OV_DELETE, OV_QEDIT };
   Overlay _overlay = OV_NONE;
   int _act_sel = 0;               // actions menu selection
   int _nactions = 0;              // active action count (channel-dependent)
@@ -164,6 +171,14 @@ private:
   void infoStep(int dir);               // trackball: older (-1) / newer (+1) message
   int  cannedRows();                    // quick messages rows (+1 Paste row when copied)
   void pickCanned(int row);
+  void drawCanned();
+  // Quick message editor (picker: e = edit the highlighted one)
+  int  _qe_slot = -1;
+  char _qedit[QR_LEN];
+  int  _qlen = 0, _qcur = 0, _qview = 0;
+  void openQuickEdit(int row);
+  void drawQuickEdit();
+  void saveQuickEdit();
   int  newestOut(bool failed_only);     // newest outgoing msg index in this thread, or -1
   bool _pick_new_msg = false;     // contact picker mode: true = open DM, false = share
   bool openDMAt(int picker_i);    // open/create a DM thread for the picked contact (#6)
@@ -504,6 +519,7 @@ private:
 
 class SettingsScreen : public Screen {
 public:
+  bool textFieldOpen() const override { return _editing; }
   SettingsScreen(UITask& u) : Screen(u) {}
   void enter() override;
   void draw() override;
@@ -925,6 +941,7 @@ private:
 
 class WifiScreen : public Screen {
 public:
+  bool textFieldOpen() const override { return _editing; }
   WifiScreen(UITask& u) : Screen(u) {}
   void enter() override;
   void draw() override;
@@ -952,6 +969,9 @@ private:
 
 class ChannelsScreen : public Screen {
 public:
+  bool textFieldOpen() const override {
+    return _mode == ADD_NAME || _mode == ADD_KEY || _mode == RENAME || _mode == REKEY;
+  }
   ChannelsScreen(UITask& u) : Screen(u) {}
   void enter() override;
   void draw() override;
