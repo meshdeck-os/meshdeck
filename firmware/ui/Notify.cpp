@@ -1,4 +1,5 @@
 #include "Notify.h"
+#include "Emoji.h"
 #include <SPIFFS.h>
 #include <SD.h>
 #include <ctype.h>
@@ -51,27 +52,30 @@ static bool wordCh(char c) { return isalnum((unsigned char)c) || c == '_'; }
 
 bool isMention(const char* text, const char* my_name) {
   if (!text || !text[0] || !my_name) return false;
-  // Clean our name the same way received text is cleaned (sanitizeAscii), so
-  // a name with an accent or emoji still matches what the chat line holds.
-  char nm[40];
-  strncpy(nm, my_name, sizeof(nm) - 1);
-  nm[sizeof(nm) - 1] = 0;
-  sanitizeAscii(nm);
+  // Names and text keep UTF-8 (emoji, accents). Compare folded copies, so an
+  // accent typed as a plain letter, or an emoji with or without U+FE0F,
+  // still matches.
+  char nm[48];
+  Emo::foldKey(nm, sizeof(nm), my_name);
   char* s = nm;
   while (*s == ' ') s++;
   size_t n = strlen(s);
   while (n && s[n - 1] == ' ') s[--n] = 0;
-  int alnum = 0;
-  for (size_t i = 0; i < n; i++) if (isalnum((unsigned char)s[i])) alnum++;
-  if (n < 2 || alnum < 2) return false;    // too short / unreadable: would match anything
+  if (n == 0) return false;
+  char tx[MD_TEXT_LEN * 2];
+  Emo::foldKey(tx, sizeof(tx), text);
 
-  // "@[Name]", as the MeshCore apps write a mention
-  for (const char* p = strstr(text, "@["); p; p = strstr(p + 2, "@[")) {
+  // "@[Name]", as the MeshCore apps write a mention (exact, so any name works)
+  for (const char* p = strstr(tx, "@["); p; p = strstr(p + 2, "@[")) {
     if (strncasecmp(p + 2, s, n) == 0 && p[2 + n] == ']') return true;
   }
-  // the name as a whole word, any case ("@Name" too)
-  for (const char* p = text; *p; p++) {
-    if (p != text && wordCh(p[-1])) continue;
+  // the name as a whole word, any case ("@Name" too); needs two letters or
+  // digits so a short or all-emoji name doesn't match everything
+  int alnum = 0;
+  for (size_t i = 0; i < n; i++) if (isalnum((unsigned char)s[i])) alnum++;
+  if (n < 2 || alnum < 2) return false;
+  for (const char* p = tx; *p; p++) {
+    if (p != tx && wordCh(p[-1])) continue;
     if (strncasecmp(p, s, n) != 0) continue;
     if (wordCh(p[n])) continue;
     return true;

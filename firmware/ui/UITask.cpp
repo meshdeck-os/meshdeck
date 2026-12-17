@@ -1387,6 +1387,12 @@ void UITask::onContactMsg(const ContactInfo& from, const char* text, uint32_t se
     snprintf(buf, sizeof(buf), "%s%s | %.20s", mention ? "@ " : "", from.name, body_clean);
   else
     snprintf(buf, sizeof(buf), "%s: %.24s", sender_clean, body_clean);
+  // A reaction whose message isn't here is a line, but a quiet one: popup only
+  if (reaction < 0) {
+    if (_cur != SCR_CHAT) toast(buf, C_GREEN);
+    _dirty = true;
+    return;
+  }
   // toast, sound and wake-up as set in Settings > Notifications (quiet hours,
   // tone per event); room posts sound like channel lines, a DM has its own tone
   Notify::onMessage(*this, mention ? Notify::EV_MENTION : is_room ? Notify::EV_CHANNEL : Notify::EV_DM,

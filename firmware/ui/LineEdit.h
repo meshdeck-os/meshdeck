@@ -9,8 +9,9 @@
  *   ed.insert("abc", 3, limit);
  *
  * Text is UTF-8: the cursor only stops on character boundaries, Backspace
- * removes a whole character, and every limit is in bytes (what goes on air).
- * The built-in font has ASCII only, so other characters show as '?'.
+ * removes a whole character (an emoji with its modifiers is one), and every
+ * limit is in bytes (what goes on air). draw() needs the screen canvas
+ * (DeckCanvas, Emoji.h), which draws emoji in colour and accents as letters.
  */
 #include <Arduino.h>
 #include <Adafruit_GFX.h>
