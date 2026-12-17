@@ -1,5 +1,6 @@
 #include "AllScreens.h"
 #include "../MyMesh.h"
+#include "../AsyncSave.h"
 #include <SPIFFS.h>
 #include <SD.h>
 #include <RTClib.h>
@@ -225,6 +226,7 @@ void BackupScreen::addRes(const char* fmt, ...) {
 // Returns nullptr on success, else a short reason (also in _err).
 const char* BackupScreen::doBackup() {
   _nres = 0;
+  AsyncSave::flush();   // contacts/history saves still being written in the background
   if (!ui.hw.sdBegin()) { ui.hw.sdEnd(); return "No SD card found"; }
 
   SD.mkdir("/meshdeck");
@@ -487,6 +489,10 @@ const char* BackupScreen::doRestore() {
   size_t total = SPIFFS.totalBytes(), used = SPIFFS.usedBytes();
   if (used >= total || total - used < need) { ui.hw.sdEnd(); return "Not enough free flash"; }
 
+  // Background saves use the same "<name>.tmp" files and must not undo the
+  // restore before the restart: stop them (released again if this fails).
+  AsyncSave::hold();
+
   // 1. copy every file to "<name>.tmp" and read it back. Nothing live changes yet.
   char path[80], tmp[40];
   const char* err = nullptr;
@@ -514,6 +520,7 @@ const char* BackupScreen::doRestore() {
       SPIFFS.remove(tmp);
     }
     ui.hw.sdEnd();
+    AsyncSave::release();
     ui.termLog(C_TERM_ERR, "restore failed: %s (nothing changed)", err);
     return err;
   }

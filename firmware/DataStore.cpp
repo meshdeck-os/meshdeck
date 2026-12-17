@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include "DataStore.h"
+#include "AsyncSave.h"
 
 #if defined(EXTRAFS) || defined(QSPIFLASH)
   #define MAX_BLOBRECS 100
@@ -211,6 +212,7 @@ bool DataStore::formatFileSystem() {
 #elif defined(RP2040_PLATFORM)
   return LittleFS.format();
 #elif defined(ESP32)
+  AsyncSave::flush();     // don't let a background save land on the fresh filesystem mid-format
   bool fs_success = ((fs::SPIFFSFS *)_fs)->format();
   esp_err_t nvs_err = nvs_flash_erase(); // no need to reinit, will be done by reboot
   return fs_success && (nvs_err == ESP_OK);
@@ -357,35 +359,52 @@ void DataStore::loadContacts(DataStoreHost* host) {
     }
 }
 
+// One contact as it is stored in /contacts3 (152 bytes).
+static size_t packContact(uint8_t* p, const ContactInfo& c) {
+  uint8_t* q = p;
+  memcpy(q, c.id.pub_key, 32);                  q += 32;
+  memcpy(q, c.name, 32);                        q += 32;
+  *q++ = c.type;
+  *q++ = c.flags;
+  *q++ = 0;                                     // unused
+  memcpy(q, &c.sync_since, 4);                  q += 4;
+  memcpy(q, &c.out_path_len, 1);                q += 1;
+  memcpy(q, &c.last_advert_timestamp, 4);       q += 4;
+  memcpy(q, c.out_path, 64);                    q += 64;
+  memcpy(q, &c.lastmod, 4);                     q += 4;
+  memcpy(q, &c.gps_lat, 4);                     q += 4;
+  memcpy(q, &c.gps_lon, 4);                     q += 4;
+  return q - p;
+}
+static const size_t CONTACT_REC = 152;
+
+// The file is built in RAM (a few ms) and written to flash by AsyncSave's
+// background task: writing ~50 KB to SPIFFS takes seconds, and doing it here
+// held up the keyboard, screen and radio every time adverts changed contacts.
 void DataStore::saveContacts(DataStoreHost* host, bool (*filter)(const ContactInfo& c)) {
+  ContactInfo c;
+  uint32_t n = 0;
+  for (uint32_t idx = 0; host->getContactForSave(idx, c); idx++)
+    if (!filter || filter(c)) n++;
+
+  uint8_t* buf = AsyncSave::alloc(n * CONTACT_REC);
+  if (buf) {
+    size_t len = 0;
+    for (uint32_t idx = 0; len + CONTACT_REC <= n * CONTACT_REC && host->getContactForSave(idx, c); idx++)
+      if (!filter || filter(c)) len += packContact(buf + len, c);
+    AsyncSave::submit(*_getContactsChannelsFS(), "/contacts3", buf, len);
+    return;
+  }
+
+  // no memory for the buffer: write it directly, as before
   File file = openWriteTmp(_getContactsChannelsFS(), "/contacts3");
   if (file) {
     bool ok = true;
-    uint32_t idx = 0;
-    ContactInfo c;
-    uint8_t unused = 0;
-
-    while (host->getContactForSave(idx, c)) {
-      if (filter && !filter(c)) {
-        idx++;  // advance to next contact
-        continue;
-      }
-      bool success = (file.write(c.id.pub_key, 32) == 32);
-      success = success && (file.write((uint8_t *)&c.name, 32) == 32);
-      success = success && (file.write(&c.type, 1) == 1);
-      success = success && (file.write(&c.flags, 1) == 1);
-      success = success && (file.write(&unused, 1) == 1);
-      success = success && (file.write((uint8_t *)&c.sync_since, 4) == 4);
-      success = success && (file.write((uint8_t *)&c.out_path_len, 1) == 1);
-      success = success && (file.write((uint8_t *)&c.last_advert_timestamp, 4) == 4);
-      success = success && (file.write(c.out_path, 64) == 64);
-      success = success && (file.write((uint8_t *)&c.lastmod, 4) == 4);
-      success = success && (file.write((uint8_t *)&c.gps_lat, 4) == 4);
-      success = success && (file.write((uint8_t *)&c.gps_lon, 4) == 4);
-
-      if (!success) { ok = false; break; } // write failed: keep the old file
-
-      idx++;  // advance to next contact
+    uint8_t rec[CONTACT_REC];
+    for (uint32_t idx = 0; ok && host->getContactForSave(idx, c); idx++) {
+      if (filter && !filter(c)) continue;
+      const size_t k = packContact(rec, c);
+      ok = (file.write(rec, k) == k);           // write failed: keep the old file
     }
     file.close();
     commitTmp(_getContactsChannelsFS(), "/contacts3", ok);
@@ -642,6 +661,10 @@ uint8_t DataStore::getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_b
   char path[64];
   makeBlobPath(key, key_len, path, sizeof(path));
 
+  const int queued = AsyncSave::peek(*_fs, path, dest_buf, 255);   // not written yet?
+  if (queued >= 0) return (uint8_t)queued;
+  AsyncSave::recover(*_fs, path);   // a save a reset cut short
+
   if (_fs->exists(path)) {
     File f = openRead(_fs, path);
     if (f) {
@@ -653,9 +676,19 @@ uint8_t DataStore::getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_b
   return 0; // not found
 }
 
+// A copy of each contact's last advert (for Share), written on every advert
+// heard from a contact. Even this small write could hold the main loop up for
+// a second on a busy SPIFFS, so it goes to AsyncSave too; if its queue is
+// full the copy is skipped (the next advert brings it again).
 bool DataStore::putBlobByKey(const uint8_t key[], int key_len, const uint8_t src_buf[], uint8_t len) {
   char path[64];
   makeBlobPath(key, key_len, path, sizeof(path));
+
+  uint8_t* buf = AsyncSave::alloc(len);
+  if (buf) {
+    memcpy(buf, src_buf, len);
+    return AsyncSave::submit(*_fs, path, buf, len, true);
+  }
 
   File f = openWrite(_fs, path);
   if (f) {
@@ -672,6 +705,7 @@ bool DataStore::deleteBlobByKey(const uint8_t key[], int key_len) {
   char path[64];
   makeBlobPath(key, key_len, path, sizeof(path));
 
+  AsyncSave::cancel(*_fs, path);   // a queued copy would bring it back
   _fs->remove(path);
   
   return true; // return true even if file did not exist

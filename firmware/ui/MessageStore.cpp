@@ -2,6 +2,7 @@
 #include "Theme.h"
 #include <helpers/TxtDataHelpers.h>
 #include <SPIFFS.h>
+#include "../AsyncSave.h"
 #include <esp_heap_caps.h>
 
 #define MSG_FILE "/meshdeck_msgs.bin"
@@ -233,7 +234,7 @@ void MessageStore::clearAll() {
   }
   _num = 0;                 // <-- this is the important line
   persistNow();             // writes an empty store to /meshdeck_msgs.bin
-  persistUnread();          // nothing left unread: removes the unread file
+  persistUnread();          // nothing left unread: saves an empty list
 }
 
 // Delete one chat tab: free its messages (and any voice clips), close the gap
@@ -288,34 +289,37 @@ void MessageStore::loop() {
   }
 }
 
+// Written by AsyncSave's background task: a new message changes the unread
+// counts, and even this tiny write could hold typing up for a second. With
+// nothing unread the file holds just the header (count 0), rather than being
+// removed, so a queued older copy can't bring stale counts back.
 void MessageStore::persistUnread() {
   _unread_dirty_at = 0;
   uint8_t n = 0;
   for (int i = 0; i < _num; i++) if (_threads[i].unread) n++;
-  if (n == 0) {                                   // all read: no file at all
-    if (SPIFFS.exists(UNREAD_FILE)) SPIFFS.remove(UNREAD_FILE);
-    return;
-  }
-  File f = SPIFFS.open(UNREAD_FILE, "w");
-  if (!f) return;
-  uint32_t magic = UNREAD_MAGIC;
-  f.write((uint8_t*)&magic, 4);
-  f.write(&n, 1);
+  const size_t len = 5 + (size_t)n * 10;
+  uint8_t* buf = AsyncSave::alloc(len);
+  if (!buf) return;
+  uint8_t* q = buf;
+  const uint32_t magic = UNREAD_MAGIC;
+  memcpy(q, &magic, 4); q += 4;
+  *q++ = n;
   for (int i = 0; i < _num; i++) {
     const DeckThread* t = &_threads[i];
     if (!t->unread) continue;
-    f.write(&t->kind, 1);
-    f.write(&t->channel_idx, 1);
-    f.write(t->pub_prefix, 6);
-    f.write((const uint8_t*)&t->unread, 2);
+    *q++ = t->kind;
+    *q++ = t->channel_idx;
+    memcpy(q, t->pub_prefix, 6); q += 6;
+    memcpy(q, &t->unread, 2);    q += 2;
   }
-  f.close();
+  AsyncSave::submit(SPIFFS, UNREAD_FILE, buf, q - buf);
 }
 
 // After load(): give each thread back its unread count. Matched by identity
 // (channel slot / contact key prefix), so a reordered or missing thread is
 // harmless; entries for threads that no longer exist are dropped.
 void MessageStore::loadUnread() {
+  AsyncSave::recover(SPIFFS, UNREAD_FILE);
   File f = SPIFFS.open(UNREAD_FILE, "r");
   if (!f) return;
   uint32_t magic = 0;
@@ -342,32 +346,42 @@ void MessageStore::loadUnread() {
   f.close();
 }
 
+// Built in RAM and written by AsyncSave's background task (through a .tmp
+// file), so a save no longer holds up typing for half a second.
 void MessageStore::persistNow() {
-  File f = SPIFFS.open(MSG_FILE, "w");
-  if (!f) return;
-  uint32_t magic = MSG_FILE_MAGIC;
-  uint8_t num = _num;
-  f.write((uint8_t*)&magic, 4);
-  f.write(&num, 1);
+  size_t len = 5;
+  for (int i = 0; i < _num; i++) {
+    const DeckThread* t = &_threads[i];
+    const uint8_t n = t->count > PERSIST_PER_THREAD ? PERSIST_PER_THREAD : t->count;
+    len += 1 + 1 + 6 + sizeof(t->title) + 4 + 1 + (size_t)n * sizeof(DeckMsg);
+  }
+  uint8_t* buf = AsyncSave::alloc(len);
+  if (!buf) return;
+  uint8_t* q = buf;
+  auto put = [&q](const void* p, size_t k) { memcpy(q, p, k); q += k; };
+  const uint32_t magic = MSG_FILE_MAGIC;
+  const uint8_t num = _num;
+  put(&magic, 4);
+  put(&num, 1);
   for (int i = 0; i < _num; i++) {
     DeckThread* t = &_threads[i];
-    f.write(&t->kind, 1);
-    f.write(&t->channel_idx, 1);
-    f.write(t->pub_prefix, 6);
-    f.write((uint8_t*)t->title, sizeof(t->title));
-    f.write((uint8_t*)&t->last_ts, 4);
-    uint8_t n = t->count > PERSIST_PER_THREAD ? PERSIST_PER_THREAD : t->count;
-    f.write(&n, 1);
+    put(&t->kind, 1);
+    put(&t->channel_idx, 1);
+    put(t->pub_prefix, 6);
+    put(t->title, sizeof(t->title));
+    put(&t->last_ts, 4);
+    const uint8_t n = t->count > PERSIST_PER_THREAD ? PERSIST_PER_THREAD : t->count;
+    put(&n, 1);
     for (int j = t->count - n; j < t->count; j++) {
-      DeckMsg* m = msgAt(t, j);
       // Note: voice_data pointer is not persisted (runtime only)
-      f.write((uint8_t*)m, sizeof(DeckMsg));
+      put(msgAt(t, j), sizeof(DeckMsg));
     }
   }
-  f.close();
+  AsyncSave::submit(SPIFFS, MSG_FILE, buf, q - buf);
 }
 
 void MessageStore::load() {
+  AsyncSave::recover(SPIFFS, MSG_FILE);
   File f = SPIFFS.open(MSG_FILE, "r");
   if (!f) return;
   uint32_t magic = 0;
