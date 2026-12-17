@@ -1612,14 +1612,19 @@ void UITask::onRawRxBytes(float snr, float rssi, const uint8_t* raw, int len) {
   CovLog::onRx(snr, rssi, raw, len);       // no-op unless the coverage log is on
 }
 
+static void hopName(MyMesh* m, const uint8_t* h, int e, char* out, size_t n);  // below
+
 void UITask::onTraceResult(uint32_t tag, uint8_t path_len, const uint8_t* path_hashes,
                            const uint8_t* path_snrs, uint8_t snr_count, float final_snr) {
   if (trace.tag != 0 && tag == trace.tag) {
     trace.valid = true;
-    trace.hops = snr_count > 16 ? 16 : snr_count;
+    const int e = trace.hash_bytes ? trace.hash_bytes : 1;
+    trace.hops = snr_count > sizeof(trace.snrs) ? sizeof(trace.snrs) : snr_count;
     for (int i = 0; i < trace.hops; i++) {
       trace.snrs[i] = (int8_t)path_snrs[i];
-      trace.hashes[i] = i < path_len ? path_hashes[i] : 0;
+      const bool have = (i + 1) * e <= path_len;
+      trace.hashes[i] = have ? path_hashes[i * e] : 0;
+      if (have) hopName(mesh, &path_hashes[i * e], e, trace.names[i], sizeof(trace.names[i]));
     }
     trace.final_snr = final_snr;
     trace.at_millis = millis();
@@ -1770,19 +1775,61 @@ bool UITask::sendChannel(uint8_t channel_idx, const char* text) {
   return true;
 }
 
+// A trace only comes back if it is sent there AND back: each repeater on the
+// list adds its SNR and passes it on, and we hear the last one. So the list is
+// the route out, the target itself if it relays (repeater or room server),
+// then the route back. A chat node doesn't relay, so that trace turns at the
+// last repeater before it; a chat node in direct range can't be traced.
 bool UITask::startTrace(const ContactInfo& target) {
-  if (target.out_path_len == 0xFF) {
-    toast("No known path yet", C_YELLOW);
+  uint8_t route[MAX_PATH_SIZE];
+  uint8_t enc = 0;
+  if (!mesh->getRouteTo(target, route, enc)) {
+    toast("No known route yet", C_YELLOW);
     return false;
   }
-  uint32_t tag = mesh->sendTracePath(target.out_path, target.out_path_len);
+  const int n = enc & 63, sz = (enc >> 6) + 1;
+  const int e = sz >= 2 ? 2 : 1;              // trace hashes are 1 or 2 bytes
+  const bool relays = target.type == ADV_TYPE_REPEATER || target.type == ADV_TYPE_ROOM;
+  if (!relays && n == 0) {
+    toast("In direct range: only repeaters answer a trace", C_YELLOW);
+    return false;
+  }
+  const int back = relays ? n : n - 1;
+  const int total = n + (relays ? 1 : 0) + back;
+  if (total > (int)(sizeof(trace.snrs))) {
+    toast("Route too long to trace", C_YELLOW);
+    return false;
+  }
+  uint8_t tp[sizeof(trace.snrs) * 2];
+  int k = 0;
+  for (int h = 0; h < n; h++)     { memcpy(&tp[k], &route[h * sz], e); k += e; }
+  if (relays)                     { memcpy(&tp[k], target.id.pub_key, e); k += e; }
+  for (int h = back - 1; h >= 0; h--) { memcpy(&tp[k], &route[h * sz], e); k += e; }
+
+  uint32_t tag = mesh->sendTracePath(tp, k, e == 2 ? 1 : 0);
   if (!tag) { toast("Trace failed to send", C_RED); return false; }
   memset(&trace, 0, sizeof(trace));
   trace.tag = tag;
   trace.sent_millis = millis();
+  trace.hash_bytes = e;
+  trace.to_last_repeater = !relays;
   StrHelper::strncpy(trace.target, target.name, sizeof(trace.target));
-  termLog(C_TERM_TX, "trace -> %s (%d hops out)", target.name, target.out_path_len);
+  termLog(C_TERM_TX, "trace -> %s (%d hops each way)", target.name, relays ? n + 1 : n);
   return true;
+}
+
+// Name of the repeater (or room) whose key starts with these hash bytes.
+static void hopName(MyMesh* m, const uint8_t* h, int e, char* out, size_t n) {
+  out[0] = 0;
+  const int cnt = m->getNumContacts();
+  for (int i = 0; i < cnt; i++) {
+    ContactInfo ct;
+    if (!m->getContactByIdx(i, ct)) continue;
+    if (ct.type != ADV_TYPE_REPEATER && ct.type != ADV_TYPE_ROOM) continue;
+    if (memcmp(ct.id.pub_key, h, e) != 0) continue;
+    StrHelper::strncpy(out, ct.name, n);
+    return;
+  }
 }
 
 bool UITask::startVoiceCall(const ContactInfo& to) {

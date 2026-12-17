@@ -1350,14 +1350,33 @@ void MyMesh::registerExpectedAck(uint32_t expected_ack, ContactInfo* contact) {
   }
 }
 
-uint32_t MyMesh::sendTracePath(const uint8_t* path, uint8_t path_len) {
+uint32_t MyMesh::sendTracePath(const uint8_t* path, uint8_t path_len, uint8_t flags) {
   uint32_t tag = getRNG()->nextInt(1, 0x7FFFFFFF);
-  auto pkt = createTrace(tag, 0, 0);   // flags=0 -> one SNR byte per hop
+  auto pkt = createTrace(tag, 0, flags);   // flags & 3: hop hash size (0 = 1 byte, 1 = 2 bytes)
   if (pkt) {
     sendDirect(pkt, path, path_len);
     return tag;
   }
   return 0;
+}
+
+bool MyMesh::getRouteTo(const ContactInfo& c, uint8_t* path, uint8_t& path_len) {
+  if (c.out_path_len != OUT_PATH_UNKNOWN && mesh::Packet::isValidPathLen(c.out_path_len)) {
+    path_len = mesh::Packet::copyPath(path, c.out_path, c.out_path_len);
+    return true;
+  }
+  // No route yet (e.g. a repeater we've only heard adverts from): its advert
+  // came to us through these hops, so the route there is the same hops reversed.
+  for (int i = 0; i < ADVERT_PATH_TABLE_SIZE; i++) {
+    const AdvertPath& a = advert_paths[i];
+    if (a.recv_timestamp == 0 || memcmp(a.pubkey_prefix, c.id.pub_key, sizeof(a.pubkey_prefix)) != 0) continue;
+    if (!mesh::Packet::isValidPathLen(a.path_len)) return false;
+    const int n = a.path_len & 63, sz = (a.path_len >> 6) + 1;
+    for (int h = 0; h < n; h++) memcpy(&path[h * sz], &a.path[(n - 1 - h) * sz], sz);
+    path_len = a.path_len;
+    return true;
+  }
+  return false;
 }
 
 int MyMesh::getNoiseFloorNow() const {
