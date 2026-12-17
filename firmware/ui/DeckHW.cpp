@@ -506,6 +506,7 @@ bool DeckHW::readTouch(TouchEvent& ev) {
 
 void DeckHW::i2sTone(uint16_t freq, uint16_t ms) {
   if (!_snd_on || _snd_vol == 0 || freq == 0) return;
+  if (_wav) wavStop();                // a tone (SOS alarm, key click) wins over a clip
 
   const int RATE = 16000;
   i2s_config_t cfg = {};
@@ -550,6 +551,19 @@ void DeckHW::chimeMessage() {
   if (!_snd_on || _snd_vol == 0) return;
   i2sTone(1319, 60);
   i2sTone(1760, 90);
+}
+// Direct message: three rising notes. Mention: high-low-high.
+void DeckHW::chimeDM() {
+  if (!_snd_on || _snd_vol == 0) return;
+  i2sTone(1175, 60);
+  i2sTone(1568, 60);
+  i2sTone(2093, 100);
+}
+void DeckHW::chimeMention() {
+  if (!_snd_on || _snd_vol == 0) return;
+  i2sTone(1976, 70);
+  i2sTone(1480, 70);
+  i2sTone(1976, 110);
 }
 void DeckHW::chimeBoot() {
   // Kept for API compatibility; boot is intentionally silent.

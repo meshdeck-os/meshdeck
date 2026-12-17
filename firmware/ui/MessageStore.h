@@ -25,6 +25,7 @@
 #define MF_DELIVERED  0x02
 #define MF_FAILED     0x04
 #define MF_VOICE  0x10
+#define MF_MENTION    0x20   // incoming line that names us (Notify::isMention)
 
 
 

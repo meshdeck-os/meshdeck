@@ -26,7 +26,7 @@ class LockScreen;   // lock screen overlay (LockScreen.h)
 enum ScreenId : uint8_t {
   SCR_HOME = 0, SCR_CHAT, SCR_CONTACTS, SCR_MAP, SCR_NEWMAPS, SCR_LASTHEARD, SCR_REPEATERS,
   SCR_TRACE, SCR_NOISE, SCR_TERMINAL, SCR_SETTINGS, SCR_QR,
-  SCR_ONBOARD, SCR_DIAG, SCR_SOS, SCR_MAPDL, SCR_WIFI, SCR_CHANNELS, SCR_VOICE, SCR_GPS, SCR_APPS, SCR_PINS, SCR_FILES, SCR_UPDATE, SCR_TRAILS, SCR_TZ, SCR_BATTERY, SCR_TRAFFIC, SCR_QUICK, SCR_TELEMETRY, SCR_BACKUP, SCR_RESTORE, SCR_SOSALERT, SCR_COUNT
+  SCR_ONBOARD, SCR_DIAG, SCR_SOS, SCR_MAPDL, SCR_WIFI, SCR_CHANNELS, SCR_VOICE, SCR_GPS, SCR_APPS, SCR_PINS, SCR_FILES, SCR_UPDATE, SCR_TRAILS, SCR_TZ, SCR_BATTERY, SCR_TRAFFIC, SCR_QUICK, SCR_TELEMETRY, SCR_BACKUP, SCR_RESTORE, SCR_SOSALERT, SCR_NOTIFY, SCR_COUNT
 };
 
 class Screen {
@@ -408,6 +408,9 @@ public:
   // trace / voice (contact-oriented actions)
   bool startTrace(const ContactInfo& target);
   bool startVoiceCall(const ContactInfo& to);   // Contacts -> Call... (beta PTT)
+  // The speaker belongs to voice (beta): on the Voice screen, in or ringing a
+  // call, or voice heard in the last few seconds. No notification sounds then.
+  bool voiceBusy();
   void openTelemetry(const ContactInfo& c);      // Contacts -> Telemetry (sends a request)
   TraceResult trace;
 
@@ -628,6 +631,7 @@ private:
   bool retryDM(DTEntry* e);
   uint8_t _dm_retries = 0;
   void loadDmRetries();
+  uint32_t _voice_rx_ms = 0;           // last voice packet heard (beta), for voiceBusy()
 
   // serial terminal input
   char _ser_line[96];

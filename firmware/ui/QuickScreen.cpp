@@ -1,5 +1,6 @@
 #include "AllScreens.h"
 #include "BatteryLog.h"
+#include "Notify.h"
 #include "../MyMesh.h"
 
 /*
@@ -199,6 +200,7 @@ static void tileState(UITask& ui, int t, char* v, size_t n, uint16_t& col, bool&
     case QT_SOUND:
       if (!ui.set.sounds)         snprintf(v, n, "Off");
       else if (!ui.set.volume)    { snprintf(v, n, "On, vol 0"); col = C_YELLOW; on = true; }
+      else if (Notify::quietActive(ui)) { snprintf(v, n, "On, quiet"); col = C_PURPLE; on = true; }
       else                        { snprintf(v, n, "On"); col = C_GREEN; on = true; }
       break;
     case QT_KBL:

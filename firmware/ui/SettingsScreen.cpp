@@ -5,12 +5,13 @@
 #include "GpsPower.h"
 #include "LockScreen.h"
 #include "SosAlerts.h"
+#include "Notify.h"
 #include <helpers/TxtDataHelpers.h>
 #include <string.h>
 
 enum SetItem : int {
   SI_NAME = 0, SI_FREQ, SI_SF, SI_BW, SI_CR, SI_PATHMODE, SI_POWER, SI_PRESET,
-  SI_BRIGHT, SI_KBLIGHT, SI_TIMEOUT, SI_TZ, SI_ALWAYS, SI_LOCK, SI_LOCKPIN, SI_SOUND, SI_VOL, SI_FLIP, SI_TOUCHMAP, SI_TBSPEED, SI_ADVINT, SI_ADVMOVE, SI_SOSEN, SI_SOSFMT, SI_SOSSTOP, SI_SOSALERT, SI_PWRSAVE, SI_BATTERY, SI_BIGTEXT,
+  SI_BRIGHT, SI_KBLIGHT, SI_TIMEOUT, SI_TZ, SI_ALWAYS, SI_LOCK, SI_LOCKPIN, SI_SOUND, SI_VOL, SI_QUIET, SI_NOTIFY, SI_FLIP, SI_TOUCHMAP, SI_TBSPEED, SI_ADVINT, SI_ADVMOVE, SI_SOSEN, SI_SOSFMT, SI_SOSSTOP, SI_SOSALERT, SI_PWRSAVE, SI_BATTERY, SI_BIGTEXT,
   SI_GPS, SI_GPSINFO, SI_WIFISSID, SI_WIFIPASS, SI_WIFI, SI_LOCPOL, SI_MANLAT, SI_MANLON, SI_AUTOADD,
   SI_TELBASE, SI_TELLOC, SI_TELENV,
   SI_DMRETRY, SI_ROOMTRIES,
@@ -20,7 +21,7 @@ enum SetItem : int {
 
 static const char* LABELS[SI_COUNT] = {
   "Node name", "Frequency (MHz)", "Spreading factor", "Bandwidth (kHz)", "Coding rate", "Path mode", "TX power (dBm)", "Radio preset setup",
-  "Brightness", "Keyboard light", "Screen timeout (s)", "Time zone", "Always-on clock", "Lock screen", "Lock PIN", "Sounds", "Volume", "Flip display", "Touch mapping", "Trackball speed", "Auto-advert (min)", "Advert on move (m)", "SOS beacon", "SOS format", "SOS auto-stop", "SOS alerts", "Power saver", "Battery", "Large chat text",
+  "Brightness", "Keyboard light", "Screen timeout (s)", "Time zone", "Always-on clock", "Lock screen", "Lock PIN", "Sounds", "Volume", "Quiet now", "Notifications", "Flip display", "Touch mapping", "Trackball speed", "Auto-advert (min)", "Advert on move (m)", "SOS beacon", "SOS format", "SOS auto-stop", "SOS alerts", "Power saver", "Battery", "Large chat text",
   "GPS module", "GPS info", "WiFi network (SSID)", "WiFi password", "WiFi connect", "Share location in advert", "Manual latitude", "Manual longitude", "Auto-add contacts",
   "Share battery with", "Share position with", "Share sensors with",
   "DM retries", "Room auto-login tries",
@@ -111,7 +112,7 @@ static const char* telemModeName(uint8_t m) {
 static bool isSubMenuItem(int i) {
   switch (i) {
     case SI_PRESET: case SI_TZ: case SI_BATTERY: case SI_GPSINFO: case SI_LOCKPIN:
-    case SI_DLMAP: case SI_BACKUP: case SI_RESTORE:
+    case SI_DLMAP: case SI_BACKUP: case SI_RESTORE: case SI_NOTIFY:
       return true;
     default:
       return false;
@@ -232,6 +233,8 @@ void SettingsScreen::draw() {
       case SI_LOCKPIN: strcpy(v, ui.lock() && ui.lock()->hasPin() ? "set  >" : "not set  >"); break;
       case SI_SOUND:   strcpy(v, ui.set.sounds ? "on" : "off"); break;
       case SI_VOL:     snprintf(v, sizeof(v), "%d/10", ui.set.volume); break;
+      case SI_QUIET:   strcpy(v, Notify::cfg.quiet_now ? "on" : Notify::inQuietHours(ui) ? "off (quiet hours)" : "off"); break;
+      case SI_NOTIFY:  strcpy(v, ">"); break;
       case SI_FLIP:    strcpy(v, ui.set.flip ? "yes" : "no"); break;
       case SI_TOUCHMAP: snprintf(v, sizeof(v), "%c", 'A' + ui.set.touch_map); break;
       case SI_TBSPEED:  snprintf(v, sizeof(v), "%d/5", ui.set.tb_speed); break;
@@ -326,6 +329,8 @@ void SettingsScreen::draw() {
       c.print("picked = Contacts > Telemetry, b/p/s keys");
   }
   else if (item == SI_DMRETRY) c.print("L/R=change  resend a DM that gets no ACK");
+  else if (item == SI_QUIET) c.print("no message sounds/wake until off; SOS sounds");
+  else if (item == SI_NOTIFY) c.print("mentions, tones, wake, quiet hours");
   else if (item == SI_SOSALERT) c.print("alarm + full screen for an incoming SOS");
   else if (item == SI_SOSFMT) c.print("MECP: codes MECP apps read, then the text");
   else if (item == SI_SOSSTOP) c.print("L/R=change  beacon sends every 2 min");
@@ -421,6 +426,12 @@ void SettingsScreen::adjust(int dir) {
                    : lk->mode() == LOCK_ON ? "Lock on, no PIN: a click unlocks"
                                            : "Lock screen off", C_CYAN);
       }
+      return;
+    case SI_QUIET:                  // own file (/notify.cfg), not DeckSettings
+      Notify::cfg.quiet_now = !Notify::cfg.quiet_now;
+      Notify::saveCfg();
+      ui.toast(Notify::cfg.quiet_now ? "Quiet: no message sounds until turned off" : "Quiet now off",
+               Notify::cfg.quiet_now ? C_PURPLE : C_FG_DIM);
       return;
     case SI_SOUND:  ui.set.sounds = !ui.set.sounds; ui.hw.setSound(ui.set.sounds, ui.set.volume); break;
     case SI_VOL:
@@ -585,6 +596,9 @@ void SettingsScreen::select() {
       break;
     case SI_TZ:
       ui.go(SCR_TZ);
+      break;
+    case SI_NOTIFY:
+      ui.go(SCR_NOTIFY);
       break;
     case SI_BATTERY:
       ui.go(SCR_BATTERY);

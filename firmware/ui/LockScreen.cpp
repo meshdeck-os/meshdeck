@@ -1,5 +1,6 @@
 #include "LockScreen.h"
 #include "BatteryLog.h"
+#include "Notify.h"
 #include "../MyMesh.h"
 #include <helpers/TxtDataHelpers.h>
 #include <RTClib.h>
@@ -337,10 +338,15 @@ void LockScreen::drawFace() {
   DeckMsg* bm = nullptr;
   for (int t = 0; t < ui.store.numThreads(); t++) {
     DeckThread* th = ui.store.thread(t);
-    if (!th || ui.threadMuted(th)) continue;   // muted channel: not shown here
+    if (!th) continue;
+    // muted channel: not shown here, except a line naming us when mentions
+    // alert in muted channels (it woke the screen, so show what it was)
+    const bool muted = ui.threadMuted(th);
+    if (muted && !Notify::cfg.mention_muted) continue;
     for (int i = (int)th->count - 1; i >= 0; i--) {
       DeckMsg* m = ui.store.msgAt(th, i);
       if (!m || (m->flags & MF_OUT)) continue;
+      if (muted && !(m->flags & MF_MENTION)) continue;
       if (ui.mutes.senderBlocked(m->sender)) continue;   // blocked: hidden everywhere
       if (!bm || m->ts > bm->ts) { bm = m; bt = th; }
       break;                               // newest incoming in this thread
