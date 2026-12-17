@@ -108,7 +108,11 @@ public:
 
   // ---- MeshDeck additions ----
   void registerExpectedAck(uint32_t expected_ack, ContactInfo* contact);
-  uint32_t sendTracePath(const uint8_t* path, uint8_t path_len);   // returns tag (0 on fail)
+  // hashes: path_len bytes of 1-byte (flags 0) or 2-byte (flags 1) hop hashes
+  uint32_t sendTracePath(const uint8_t* path, uint8_t path_len, uint8_t flags = 0);   // returns tag (0 on fail)
+  // Route to a contact: its stored out_path, or else the reverse of the path
+  // its last advert took to us. path_len is encoded (hash size + count).
+  bool getRouteTo(const ContactInfo& c, uint8_t* path, uint8_t& path_len);
   int getNoiseFloorNow() const;
   float getLastRSSI() const;
   float getLastSNR() const;

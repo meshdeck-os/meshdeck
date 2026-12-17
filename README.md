@@ -33,6 +33,10 @@ Rendered at the T-Deck's native 320×240 display resolution.
 <td align="center"><img src="docs/screenshots/settings.png" width="400"><br><sub><b>Settings</b> — radio, display, GPS, adverts</sub></td>
 <td align="center"><img src="docs/screenshots/sos.png" width="400"><br><sub><b>SOS beacon</b> — repeating location broadcast</sub></td>
 </tr>
+<tr>
+<td align="center"><img src="docs/screenshots/trace.png" width="400"><br><sub><b>Trace route</b> — round trip, SNR for each hop</sub></td>
+<td></td>
+</tr>
 </table>
 
 ## Features
@@ -63,7 +67,7 @@ Rendered at the T-Deck's native 320×240 display resolution.
 **Mesh power tools**
 - **Last heard** list: signal, RSSI, hops, age and distance of recent stations
 - **Noise floor monitor**: realtime 80-second graph, min/max/avg, last-RX readout
-- **Trace route** with per-hop SNR bars
+- **Trace route** there and back, with per-hop SNR bars and repeater names
 - **Repeater manager**: separate repeater list, login, one-key `stats` / `neighbors` / `advert` / `clock sync`
 - **Full terminal**: every mesh event streams into a colour terminal; send DMs,
   channel messages, repeater CLI commands, change radio settings - also mirrored

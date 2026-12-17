@@ -121,8 +121,11 @@ struct TraceResult {
   uint32_t tag;
   char target[28];
   uint8_t hops;
-  int8_t snrs[16];         // snr*4 per hop
-  uint8_t hashes[16];
+  int8_t snrs[32];         // snr*4 per hop
+  uint8_t hashes[32];      // first byte of each hop's hash
+  char names[32][12];      // hop names (repeaters we know), "" if unknown
+  uint8_t hash_bytes;      // 1 or 2 bytes per hop hash in the trace
+  bool to_last_repeater;   // target doesn't relay: turned at the repeater before it
   float final_snr;
   uint32_t at_millis;
   uint32_t sent_millis;
