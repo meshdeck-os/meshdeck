@@ -4,6 +4,7 @@
  */
 #include "UITask.h"
 #include "MapOverlay.h"
+#include "TouchScroll.h"
 #include "QuickReplies.h"
 #include <helpers/ContactInfo.h>
 
@@ -219,6 +220,7 @@ private:
   static constexpr int FMAP_MAX = 350;
   int  _fmap[FMAP_MAX];
   int  _fn = 0;
+  TouchScroll _ts;          // finger drag scrolls the list
 };
 // ---------------------------------------------------------------- Map (classic)
 
@@ -310,6 +312,7 @@ private:
   void addSelected();
   int _top = 0;
   int _sel = 0;
+  TouchScroll _ts;          // finger drag scrolls the list
 };
 // ---------------------------------------------------------------- Repeaters / rooms
 
@@ -430,6 +433,7 @@ private:
   uint32_t _cli_sent_ms = 0, _cli_timeout_ms = 0;
   char _act_reply[96] = {0};
   uint16_t _act_col = 0;
+  TouchScroll _ts;                     // finger drag: list, scan hits, neighbours
 };
 
 // ---------------------------------------------------------------- Trace
@@ -441,14 +445,16 @@ public:
   void draw() override;
   bool key(uint8_t c) override;
   bool nav(NavEvent e) override;
+  bool touch(const TouchEvent& e) override;
 private:
   void rebuild();
   uint8_t _prefixes[24][6];
   char _names[24][28];
   uint8_t _hops[24];
   int _n = 0;
-  int _sel = 0;
+  int _sel = 0, _top = 0;   // target picker (12 rows show, up to 24 listed)
   bool _picking = true;
+  TouchScroll _ts;          // finger drag scrolls the picker
 };
 
 // ---------------------------------------------------------------- Noise floor
@@ -496,6 +502,7 @@ private:
   uint32_t _det_seq = 0;
   int _det_scroll = 0;
   int _det_lines = 0;                // total detail lines at last draw
+  TouchScroll _ts;                   // finger drag scrolls the list / details
 };
 
 // ---------------------------------------------------------------- Terminal
@@ -507,12 +514,14 @@ public:
   void draw() override;
   bool key(uint8_t c) override;
   bool nav(NavEvent e) override;
+  bool touch(const TouchEvent& e) override;
   void execCommand(const char* line);
 private:
   ContactInfo* findByName(const char* name);
   char _line[96];
   int _llen = 0;
   int _scroll = 0;   // lines up from newest
+  TouchScroll _ts;   // finger drag scrolls the log
 };
 
 // ---------------------------------------------------------------- Settings
@@ -828,6 +837,7 @@ private:
   const char* _status = nullptr;   // e.g. "Connect WiFi first"
   char _err[48] = {0};       // last download error, shown until the next input
   int  _confirm = -1;        // row waiting for a second press to download (-1 = none)
+  TouchScroll _ts;           // finger drag scrolls the list
 };
 
 // ---------------------------------------------------------------- Battery
@@ -860,6 +870,7 @@ private:
   int rows() const;
   void choose();
   int _sel = 0, _top = 0;
+  TouchScroll _ts;           // finger drag scrolls the list
 };
 
 // ---------------------------------------------------------------- Quick panel (#19)
@@ -935,6 +946,7 @@ private:
   bool _ok = false;                      // every file checks out: restore allowed
   char _ver[24] = "";
   char _pk[17] = "";
+  TouchScroll _ts;                       // finger drag scrolls the restore list
 };
 
 // ---------------------------------------------------------------- WiFi (join a network)
@@ -963,6 +975,7 @@ private:
   char _scan[16][33];
   int8_t _scan_rssi[16];
   int  _psel = 0, _ptop = 0;
+  TouchScroll _ts;           // finger drag scrolls the network picker
 };
 
 // ---------------------------------------------------------------- Channels
@@ -1009,6 +1022,7 @@ private:
   int  _elen = 0;
   char _show_key[48];        // base64 for SHOW_KEY
   char _show_name[32];
+  TouchScroll _ts;           // finger drag scrolls the list
 };
 
 // ---------------------------------------------------------------- Voice call (beta, Contacts -> Call...)
@@ -1099,4 +1113,6 @@ private:
   uint8_t  _lpp_len = 0;
   bool     _have_data = false;
   int      _scroll = 0;                 // first reading row shown
+  int      _nrows = 0;                  // reading rows at the last draw (for touch)
+  TouchScroll _ts;                      // finger drag scrolls the readings
 };

@@ -234,6 +234,22 @@ bool TerminalScreen::key(uint8_t k) {
   return false;
 }
 
+// Drag scrolls the log: finger down shows older lines. Only DRAG (and the tap
+// that ends one) is used; taps, long presses and releases are left alone as
+// before, and typing goes through key(), which touch never touches.
+bool TerminalScreen::touch(const TouchEvent& e) {
+  const int total = ui.termCount();
+  const int max_scroll = total > T_VIS ? total - T_VIS : 0;   // oldest line at the top
+  // _scroll counts lines up from the newest; the helper wants the first
+  // visible line, counted from the oldest
+  int top = max_scroll - _scroll;
+  if (top < 0) top = 0;              // trackball can scroll past the oldest line
+  const int top0 = top;
+  if (!_ts.touch(e, top, total, T_VIS, T_LINE_H)) return false;
+  if (top != top0) _scroll = max_scroll - top;
+  return true;
+}
+
 bool TerminalScreen::nav(NavEvent e) {
   switch (e) {
     case NAV_UP:

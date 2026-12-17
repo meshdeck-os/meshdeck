@@ -117,6 +117,7 @@ bool TimeZoneScreen::key(uint8_t k) {
 }
 
 bool TimeZoneScreen::touch(const TouchEvent& e) {
+  if (_ts.touch(e, _top, _sel, rows(), TZ_VIS, TZ_ROW_H)) return true;   // drag scrolls
   if (e.kind != TouchEvent::TAP || e.y < TZ_TOP || e.y >= TZ_TOP + TZ_VIS * TZ_ROW_H) return false;
   int r = _top + (e.y - TZ_TOP) / TZ_ROW_H;
   if (r < 0 || r >= rows()) return false;

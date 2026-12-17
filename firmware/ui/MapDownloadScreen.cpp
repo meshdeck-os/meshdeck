@@ -183,6 +183,15 @@ bool MapDownloadScreen::nav(NavEvent e) {
 
 bool MapDownloadScreen::touch(const TouchEvent& e) {
   if (_status) return false;
+  {
+    // drag scrolls the region list; moving cancels a pending download, as
+    // the trackball does
+    int top0 = _top, sel0 = _sel;
+    if (_ts.touch(e, _top, _sel, _nf, MD_VIS, MD_ROW_H)) {
+      if (_top != top0 || _sel != sel0) _confirm = -1;
+      return true;
+    }
+  }
   if (e.kind != TouchEvent::TAP) return false;
   _err[0] = 0;
   if (e.y < MD_TOP) return false;

@@ -419,6 +419,8 @@ bool ContactsScreen::nav(NavEvent e) {
 }
 
 bool ContactsScreen::touch(const TouchEvent& e) {
+  // drag scrolls the filtered list; not while the actions menu is open
+  if (_menu < 0 && _ts.touch(e, _top, _sel, _fn, VISIBLE, ROW_H)) return true;
   if (e.kind != TouchEvent::TAP) return false;
   if (_menu >= 0) {
     _menu = -1;

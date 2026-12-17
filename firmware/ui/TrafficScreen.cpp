@@ -443,9 +443,21 @@ bool TrafficScreen::nav(NavEvent e) {
 
 bool TrafficScreen::touch(const TouchEvent& e) {
   if (_details) {
+    // drag scrolls a long packet (path lines); a tap that ends it stays put
+    if (_ts.touch(e, _det_scroll, _det_lines, TR_DET_ROWS, TR_DET_H)) return true;
     if (e.kind == TouchEvent::TAP) { _details = false; return true; }
     if (e.kind == TouchEvent::RELEASE && e.dx > 90 && abs(e.dy) < 60) { _details = false; return true; }
     return false;
+  }
+  if (e.kind == TouchEvent::DRAG || e.kind == TouchEvent::TAP || e.kind == TouchEvent::RELEASE) {
+    // drag scrolls the list. The selection is kept by packet (seq), so map it
+    // to a row and back; the top row means "follow the newest packet".
+    rebuild();
+    int sel = selIndex();
+    if (_ts.touch(e, _top, sel, _n, TR_ROWS, TR_ROW_H)) {
+      if (e.kind == TouchEvent::DRAG && _n > 0) _sel_seq = sel == 0 ? 0 : _seqs[sel];
+      return true;
+    }
   }
   if (e.kind != TouchEvent::TAP) return false;
   if (e.y < STATUS_H) return false;

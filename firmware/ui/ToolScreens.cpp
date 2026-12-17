@@ -157,6 +157,7 @@ bool LastHeardScreen::key(uint8_t k) {
 }
 
 bool LastHeardScreen::touch(const TouchEvent& e) {
+  if (_ts.touch(e, _top, _sel, ui.heardCount(), LH_VIS, LH_ROW_H)) return true;   // drag scrolls
   if (e.kind != TouchEvent::TAP) return false;
   if (e.y < LH_TOP) return false;
 
@@ -517,6 +518,10 @@ bool NoiseScreen::touch(const TouchEvent& e) {
 
 // ============================================================ Trace route
 
+#define TRC_TOP   (STATUS_H + 20)
+#define TRC_ROW_H 17
+#define TRC_VIS   12
+
 void TraceScreen::enter() {
   rebuild();
   _picking = ui.trace.tag == 0;
@@ -558,8 +563,13 @@ void TraceScreen::draw() {
       c.print("Wait for adverts, or message someone.");
       return;
     }
-    for (int i = 0; i < _n && i < 12; i++) {
-      int y = STATUS_H + 20 + i * 17;
+    // up to 24 targets, 12 on screen: scroll to keep the selection in view
+    if (_sel < _top) _top = _sel;
+    if (_sel >= _top + TRC_VIS) _top = _sel - TRC_VIS + 1;
+    if (_top > _n - TRC_VIS) _top = _n > TRC_VIS ? _n - TRC_VIS : 0;
+    if (_top < 0) _top = 0;
+    for (int i = _top; i < _n && i < _top + TRC_VIS; i++) {
+      int y = TRC_TOP + (i - _top) * TRC_ROW_H;
       bool sel = i == _sel;
       if (sel) c.fillRoundRect(4, y - 2, SCREEN_W - 8, 16, 4, C_BG_RAISED);
       c.setTextColor(sel ? C_FG : C_FG_DIM);
@@ -659,6 +669,12 @@ bool TraceScreen::key(uint8_t k) {
     if (c2 && ui.startTrace(*c2)) _picking = false;
     return true;
   }
+  return false;
+}
+
+// Picker only: drag scrolls the targets (pick one with the trackball / Enter).
+bool TraceScreen::touch(const TouchEvent& e) {
+  if (_picking && _ts.touch(e, _top, _sel, _n, TRC_VIS, TRC_ROW_H)) return true;
   return false;
 }
 

@@ -859,6 +859,8 @@ bool BackupScreen::key(uint8_t k) {
 }
 
 bool BackupScreen::touch(const TouchEvent& e) {
+  // drag scrolls the restore list (no other step has one)
+  if (_mode == LIST && _ts.touch(e, _top, _sel, _n, BK_VIS, BK_ROW_H)) return true;
   if (e.kind != TouchEvent::TAP) return false;
   if (_mode == ASK || _mode == CONFIRM1 || _mode == CONFIRM2) {
     if (e.y < BTN_Y || e.y >= BTN_Y + BTN_H) return false;
