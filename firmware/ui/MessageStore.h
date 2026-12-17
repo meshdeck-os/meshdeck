@@ -89,6 +89,8 @@ public:
   bool markDelivered(uint32_t ack);                 // returns true if an outgoing msg matched
   void markTimedOut();                              // newest un-acked outgoing -> failed
   void markRead(DeckThread* t);
+  void setUnread(DeckThread* t, uint16_t n);        // e.g. "Mark this chat unread"
+  int  markAllRead();                               // every thread read; returns msgs cleared
   void clearAll();                                  // wipe all message history (#11)
   bool removeThread(int i);                         // delete one chat tab and its messages
   int  totalUnread() const;
@@ -101,10 +103,17 @@ private:
   DeckMsg* allocRing();
   void persistNow();
   void load();
+  // Unread counts live in their own small file (see MessageStore.cpp), so
+  // reading a chat never rewrites the big message file, and the message file
+  // format stays exactly as older firmware expects it.
+  void touchUnread() { _unread_dirty_at = millis() | 1; }
+  void persistUnread();
+  void loadUnread();
 
   DeckThread _threads[MD_MAX_THREADS];
   int _num = 0;
   uint32_t _dirty_at = 0;
+  uint32_t _unread_dirty_at = 0;
 };
 
 uint16_t nameColor(const char* name);   // hashed colour for usernames
