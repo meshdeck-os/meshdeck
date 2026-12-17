@@ -29,6 +29,21 @@ This file lists those components and how they are used.
 
 If you distribute MeshDeck binaries that include the voice/beta build, you must preserve Codec2 attribution and license notices and ensure the corresponding Codec2 source remains available (as this repository does).
 
+## Twemoji graphics (CC-BY 4.0)
+
+- **Project:** [jdecked/twemoji](https://github.com/jdecked/twemoji) (Twemoji, originally by Twitter, Inc.), release v16.0.1
+- **Copyright:** Copyright (c) 2014-2021 Twitter; Copyright (c) 2022-present Jason Sofonia & Justine De Caires (jdecked/twemoji) and other contributors
+- **License:** graphics under [Creative Commons Attribution 4.0 International (CC-BY 4.0)](https://creativecommons.org/licenses/by/4.0/)
+- **Use:** The colour emoji drawn in chat and in the emoji picker. About 550 of the 72x72 PNGs are scaled down to 10 and 18 px and stored in flash as RGB565 + 4-bit alpha in `firmware/ui/EmojiData.h`.
+- **Changes:** scaled down and converted to a different pixel format; nothing else.
+- **Regenerate:** `python3 tools/gen_emoji.py` (needs Pillow and network access; downloads the PNGs from the release above and Unicode's `emoji-data.txt`).
+
+## MeshCore Open reaction emoji list (MIT)
+
+- **Project:** [zjs81/meshcore-open](https://github.com/zjs81/meshcore-open)
+- **License:** MIT
+- **Use:** The order of the emoji in its compact `r:HASH:INDEX` reaction format (`MCO_REACT` in `firmware/ui/EmojiData.h`, from `lib/widgets/emoji_picker.dart`), so MeshDeck can read reactions sent from that app. The 16-bit reaction hash in `firmware/ui/Reactions.cpp` follows its `reaction_helper.dart`.
+
 ## Other dependencies
 
 | Component | License | Notes |
@@ -36,6 +51,7 @@ If you distribute MeshDeck binaries that include the voice/beta build, you must 
 | [Natural Earth](https://www.naturalearthdata.com/) map data | Public domain | Built-in / `.mdm` offline map |
 | [OpenStreetMap](https://www.openstreetmap.org/copyright) | ODbL | NewMaps `.mdv` packs (`tools/gen_newmap.py`) |
 | [qrcodegen](https://github.com/nayuki/QR-Code-generator) | MIT | QR display |
+| [Unicode emoji data](https://www.unicode.org/Public/16.0.0/ucd/emoji/) | Unicode License v3 | Build-time only: which emoji need U+FE0F (`tools/gen_emoji.py`) |
 | Arduino / ESP-IDF / PlatformIO libs | Various | Resolved at build time via PlatformIO |
 
 ## Questions

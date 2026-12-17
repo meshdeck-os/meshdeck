@@ -103,10 +103,28 @@ bool MuteList::isBlocked(const uint8_t* prefix, int n) const {
   return false;
 }
 
+// Stored chat senders are UTF-8 now (emoji names), keys are the ASCII form.
+// Compare in ASCII; a '?' in a key matches any one character, so keys saved
+// before accented letters were folded ("Jos?") and names cut in the middle of
+// a character still match.
+static bool keyMatches(const char* key, const char* name) {
+  while (*key && *name) {
+    if (*key != '?' && *key != *name) return false;
+    key++;
+    name++;
+  }
+  if (*name) return false;
+  while (*key == '?') key++;
+  return *key == 0;
+}
+
 bool MuteList::senderBlocked(const char* sender) const {
   if (!sender || !sender[0] || _nb == 0) return false;
+  char k[sizeof(_b[0].key)];
+  senderKey(k, sizeof(k), sender);
+  if (!k[0]) return false;
   for (int i = 0; i < _nb; i++)
-    if (_b[i].key[0] && strcmp(_b[i].key, sender) == 0) return true;
+    if (_b[i].key[0] && keyMatches(_b[i].key, k)) return true;
   return false;
 }
 

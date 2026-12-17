@@ -28,7 +28,7 @@ public:
 
   // prefix: first n bytes of a public key (n = 4 for room posts, 6 otherwise)
   bool isBlocked(const uint8_t* prefix, int n) const;
-  // sender: a stored chat-line sender name (ASCII-cleaned, max 15 chars)
+  // sender: a stored chat-line sender name (UTF-8, max 15 bytes; compared in ASCII)
   bool senderBlocked(const char* sender) const;
   bool setBlocked(const uint8_t* pub6, const char* name, bool on);  // false = list full
   int  blockedCount() const { return _nb; }

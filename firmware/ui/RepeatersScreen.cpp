@@ -1,4 +1,5 @@
 #include "AllScreens.h"
+#include "Emoji.h"
 #include "../MyMesh.h"
 #include <helpers/AdvertDataHelpers.h>
 #include <helpers/TxtDataHelpers.h>
@@ -22,8 +23,8 @@ void RepeatersScreen::rebuild() {
     if (!ui.mesh->getContactByIdx(i, ct)) continue;
     if (ct.type != ADV_TYPE_REPEATER && ct.type != ADV_TYPE_ROOM) continue;
     memcpy(_prefixes[_n], ct.id.pub_key, 6);
-    StrHelper::strncpy(_names[_n], ct.name, sizeof(_names[_n]));
-    sanitizeAscii(_names[_n]);  // GFX font is ASCII-only
+    Emo::copy(_names[_n], sizeof(_names[_n]), ct.name);
+    Emo::clean(_names[_n]);     // UTF-8 kept: the canvas draws emoji / accents
     _types[_n] = ct.type;
     _last_adv[_n] = ct.lastmod;
     _n++;
@@ -108,8 +109,8 @@ void RepeatersScreen::onLoginFinished(const char* name, bool ok) {
   // Only update if this login result is for the console's peer
   if (name && name[0] && !timeout && _sel < _n) {
     char nm[sizeof(_names[0])];
-    StrHelper::strncpy(nm, name, sizeof(nm));
-    sanitizeAscii(nm);               // _names are sanitised too
+    Emo::copy(nm, sizeof(nm), name);
+    Emo::clean(nm);                  // same as _names
     if (strcmp(_names[_sel], nm) != 0) return;
   }
   const bool to_admin = _admin_after_login;
@@ -411,8 +412,8 @@ void RepeatersScreen::draw() {
     c.setTextColor(sel ? C_FG : C_FG_DIM);
     c.setCursor(12, y + 3);
     {
-      char name[22];
-      ellipsize(name, sizeof(name), _names[i]);
+      char name[64];
+      Emo::fit(name, sizeof(name), _names[i], 21 * 6);
       c.print(name);
     }
 

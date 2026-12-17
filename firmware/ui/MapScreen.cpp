@@ -1,4 +1,5 @@
 #include "AllScreens.h"
+#include "Emoji.h"
 #include "../MyMesh.h"
 #include "mapdata.h"
 #include <helpers/AdvertDataHelpers.h>
@@ -237,8 +238,8 @@ void MapScreen::drawNodes() {
       c.drawCircle(x, y, 5, C_MAP_NODE);
     }
     if (labels) {
-      char nm[14];
-      ellipsize(nm, sizeof(nm), ct.name);
+      char nm[48];
+      Emo::fit(nm, sizeof(nm), ct.name, 13 * 6);   // UTF-8: emoji names draw
       c.setTextColor(ct.type == ADV_TYPE_REPEATER ? C_MAP_RPT : C_MAP_NODE);
       c.setCursor(x + 7, y - 3);
       c.print(nm);

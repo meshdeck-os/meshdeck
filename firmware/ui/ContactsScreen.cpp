@@ -1,4 +1,5 @@
 #include "AllScreens.h"
+#include "Emoji.h"
 #include "../MyMesh.h"
 #include <helpers/AdvertDataHelpers.h>
 #include <string.h>
@@ -159,8 +160,8 @@ void ContactsScreen::draw() {
             ct.type == ADV_TYPE_SENSOR   ? "S" : "");
 
     c.setTextColor(sel ? C_FG : C_FG_DIM);
-    char nm[26];
-    ellipsize(nm, sizeof(nm), ct.name);
+    char nm[72];
+    Emo::fit(nm, sizeof(nm), ct.name, 25 * 6);   // UTF-8: emoji names draw
     c.setCursor(24, y + 3);
     c.print(nm);
 

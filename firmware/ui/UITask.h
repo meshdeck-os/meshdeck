@@ -8,6 +8,7 @@
 #include "DeckHW.h"
 #include "MessageStore.h"
 #include "MuteList.h"
+#include "Reactions.h"
 #include "DeliveryTrack.h"
 #include "SDMap.h"
 #include "NewMap.h"
@@ -338,8 +339,15 @@ public:
     DeckThread* t = store.thread(idx);
     if (!t) return false;
     dtrack.threadRemoved(t, store.numThreads());
+    reacts.dropThread(t);
     return store.removeThread(idx);
   }
+  // emoji reactions (Reactions.h, saved in /meshdeck_react.bin)
+  Reactions reacts;
+  bool threadIsRoom(const DeckThread* t);
+  // React to message msg_idx of t with emoji (bitmap index, Emoji.h): sends the
+  // MeshCore One reaction text and shows it as a chip. Not for room servers.
+  bool sendReaction(DeckThread* t, int msg_idx, int emoji_idx);
   bool deliveryLive(const DeckThread* t) { return dtrack.live(t); }
   bool resendDM(DeckThread* t, DeckMsg* m);                       // a Not delivered DM, in place
   // automatic DM retries after no ACK: 0 = off (default), up to DM_RETRIES_MAX
@@ -624,6 +632,11 @@ private:
   uint8_t _rx_route_len = 0;
   uint8_t _rx_route[MD_ROUTE_BYTES];
   void    attachRxRoute(DeckThread* t, DeckMsg* m);
+  // incoming text that is a reaction: 1 = shown as a chip (or a repeat), 0 = not
+  // a reaction, -1 = its message isn't here (fb = text to show as a line instead)
+  // who: the reacting node (key for repeats), shown: its name for the popup
+  int takeReaction(DeckThread* t, const char* body, const char* who, const char* shown, bool room,
+                   bool quiet, char* fb, size_t fb_sz);
 
   // delivery status of our sends (DeliveryTrack.cpp)
   DeliveryTrack dtrack;
@@ -641,12 +654,15 @@ private:
 };
 
 // text helpers (implemented in UITask.cpp, used by screens)
-// Adafruit GFX default font is 7-bit ASCII only - never pass UTF-8 / fancy punctuation
-// to print()/printf or you get garbage glyphs.
+// The screen canvas (DeckCanvas, Emoji.h) draws UTF-8: emoji as colour bitmaps,
+// accented letters folded to ASCII, anything else as a placeholder box. UI
+// labels in the source should still be plain ASCII.
 int drawRichText(GFXcanvas16& cv, int x, int y, int max_w, const char* text,
                  uint16_t color, int text_size);   // returns height used; handles wrap + emoji
 int measureRichTextHeight(GFXcanvas16& cv, int max_w, const char* text, int text_size);
-// Copy src -> dst, keep printable ASCII (0x20-0x7E), replace others with '?', then ellipsize.
+// Copy src -> dst, keep printable ASCII (0x20-0x7E), fold accented letters,
+// replace others with '?', then ellipsize. (Emo::fit keeps UTF-8 + emoji.)
 void ellipsize(char* dst, size_t dst_sz, const char* src);
-// In-place: keep only printable ASCII; multi-byte UTF-8 -> single '?'.
+// In-place: keep only printable ASCII; accented letters fold (e-acute -> e),
+// other multi-byte UTF-8 -> single '?'.
 void sanitizeAscii(char* s);

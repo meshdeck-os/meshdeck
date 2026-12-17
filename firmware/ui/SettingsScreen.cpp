@@ -558,6 +558,7 @@ void SettingsScreen::select() {
       }
       armed = 0;
       ui.store.clearAll();
+      ui.reacts.clearAll();
       ui.toast("Message history cleared", C_YELLOW);
       break;
     }
