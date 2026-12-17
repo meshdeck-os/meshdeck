@@ -185,27 +185,37 @@
     .then(function (d) { if (d) show(val(d)); })
     .catch(function () { /* service down: leave the line hidden */ });
   // Increment once per completed flash.
-  var lastBump = 0;
   function bump() {
-    var now = Date.now();
-    if (now - lastBump < 4000) return;             // de-dupe a repeated 'finished'
-    lastBump = now;
     fetch(BASE + '/hit/' + NS + '/' + KEY)
       .then(function (r) { return r.json(); })
       .then(function (d) { show(val(d)); })
       .catch(function () {});
   }
-  // ESP Web Tools fires "state-changed" on the <ewt-install-dialog> it creates
-  // at flash time - NOT on the install button, and the event does not bubble.
-  // Listen on window AND document in the CAPTURE phase so we catch it wherever
-  // it is dispatched, then bump on the 'finished' state.
-  function onState(e) {
-    var d = e && e.detail;
-    var st = d && (d.state != null ? d.state : d);
-    if (String(st).toLowerCase() === 'finished') bump();
+  // ESP Web Tools (v10) sends no DOM event when a flash finishes: the only
+  // "state-changed" event comes from its Improv WiFi client, which is never in
+  // the page. What it does do is add an <ewt-install-dialog> to <body> for each
+  // flash and keep the progress in that element's _installState
+  // ({state: 'writing' | 'finished' | 'error' ...}). So: notice the dialog when
+  // it appears, look at its state twice a second, count each time it moves
+  // into 'finished', and stop looking when the dialog goes away.
+  function watch(dlg) {
+    if (dlg._mdWatched) return;
+    dlg._mdWatched = true;
+    var last = null;
+    var timer = setInterval(function () {
+      var st = dlg._installState && dlg._installState.state;
+      if (st === 'finished' && last !== 'finished') bump();
+      last = st;
+      if (!dlg.isConnected) clearInterval(timer);       // dialog closed
+    }, 500);
   }
-  window.addEventListener('state-changed', onState, true);
-  document.addEventListener('state-changed', onState, true);
+  new MutationObserver(function (muts) {
+    muts.forEach(function (m) {
+      m.addedNodes.forEach(function (n) {
+        if (n.nodeName === 'EWT-INSTALL-DIALOG') watch(n);
+      });
+    });
+  }).observe(document.body, { childList: true });
 })();
 </script>
 </body>
