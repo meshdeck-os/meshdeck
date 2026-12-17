@@ -2756,10 +2756,7 @@ bool ChatScreen::key(uint8_t k) {
     if (k == EMOJI_KEY2) {             // $ twice = a plain '$' in the message
       const bool react = _emo_react;
       closeEmoji();
-      if (!react) {
-        if (_clen >= composeLimit()) ui.toast("Message is full", C_YELLOW);
-        else { _compose[_clen++] = '$'; _compose[_clen] = 0; }
-      }
+      if (!react) { const char ch = '$'; insertCompose(&ch, 1, true); }
       return true;
     }
     if (k == 0x1B || k == 0x08 || k == 0x7F || k == '`' || k == EMOJI_KEY) closeEmoji();

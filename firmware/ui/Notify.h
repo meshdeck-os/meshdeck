@@ -49,7 +49,7 @@ extern Cfg cfg;
 void loadCfg();
 void saveCfg();
 
-// Does this (ASCII-cleaned) text name us? my_name: our node name, raw.
+// Does this text (UTF-8, as stored) name us? my_name: our node name, raw.
 bool isMention(const char* text, const char* my_name);
 
 bool inQuietHours(UITask& ui);       // the schedule is on and it's inside the window now

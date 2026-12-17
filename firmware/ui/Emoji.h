@@ -64,6 +64,11 @@ void copy(char* dst, size_t dst_sz, const char* src);
 bool isSingleEmoji(const char* s);
 // Emoji key for comparing reactions: copy without U+FE0F, at most dst_sz-1 bytes.
 void normKey(char* dst, size_t dst_sz, const char* src);
+// Name / mention key: accented Latin folded to ASCII, emoji and other
+// characters kept as UTF-8, variation selectors and skin tones dropped, so a
+// name with an e-acute, the same name typed with a plain e, and either with
+// an emoji sent with or without U+FE0F all compare alike.
+void foldKey(char* dst, size_t dst_sz, const char* src);
 
 // Emoji picker data
 int pickCount();

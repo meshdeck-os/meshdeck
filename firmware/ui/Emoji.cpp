@@ -333,6 +333,31 @@ void normKey(char* dst, size_t dst_sz, const char* src) {
   dst[w] = 0;
 }
 
+void foldKey(char* dst, size_t dst_sz, const char* src) {
+  if (!dst || dst_sz == 0) return;
+  size_t w = 0;
+  while (src && *src && w + 1 < dst_sz) {
+    uint32_t cp;
+    int n = decode(src, cp);
+    if (n <= 0) break;
+    const char* f = cp >= 0x80 ? fold(cp) : nullptr;
+    if (f) {                                  // accented letter / punctuation: ASCII
+      size_t fl = strlen(f);
+      if (w + fl >= dst_sz) break;
+      memcpy(dst + w, f, fl);
+      w += fl;
+    } else if (cp < 0x20) {
+      dst[w++] = ' ';
+    } else if (!invisible(cp)) {              // emoji and other scripts as they are
+      if (w + n >= dst_sz) break;
+      memcpy(dst + w, src, n);
+      w += n;
+    }
+    src += n;
+  }
+  dst[w] = 0;
+}
+
 // ---- picker data
 int pickCount() { return EMOJI_PICK_N; }
 int pickAt(int i) { return (i >= 0 && i < EMOJI_PICK_N) ? EMOJI_PICK[i] : -1; }
