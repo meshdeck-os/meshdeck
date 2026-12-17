@@ -24,7 +24,16 @@ uint8_t* alloc(size_t len);
 // Hand a file image over. AsyncSave owns buf from here on (it frees it),
 // whether or not it was queued. Returns false if it couldn't be queued; the
 // file was then written right away instead.
-bool submit(fs::FS& fs, const char* path, uint8_t* buf, size_t len);
+// optional: a file that may be skipped if the queue is full (the advert
+// copies; the next advert brings it again) instead of written right away.
+bool submit(fs::FS& fs, const char* path, uint8_t* buf, size_t len, bool optional = false);
+
+// A copy of path that is queued or being written: copies up to max bytes to
+// dest and returns the length, or -1 if there's none (read the file then).
+int peek(fs::FS& fs, const char* path, uint8_t* dest, size_t max);
+
+// Before removing path: drop a queued copy, and wait for one being written.
+void cancel(fs::FS& fs, const char* path);
 
 // Write a file image now, through "<path>.tmp". Returns true if it was saved.
 bool writeNow(fs::FS& fs, const char* path, const uint8_t* buf, size_t len);

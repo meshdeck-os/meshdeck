@@ -83,10 +83,14 @@ struct Job {
   char path[40];
   uint8_t* buf;        // nullptr: slot free
   size_t len;
+  bool optional;       // may be dropped when the queue is full
 };
 
-static const int N_JOBS = 4;               // one per file; MeshDeck uses two
+// One per file: contacts, chat history, unread counts, and the small advert
+// copies (one file per contact heard, so several can wait at once).
+static const int N_JOBS = 32;
 static Job s_jobs[N_JOBS];
+static Job s_cur = {};                     // the job being written (buf valid until done)
 static SemaphoreHandle_t s_mx = nullptr;
 static TaskHandle_t s_task = nullptr;
 static volatile bool s_writing = false;    // the task holds a job (changed under s_mx)
@@ -99,21 +103,26 @@ static void saveTask(void*) {
       Job job = {};
       xSemaphoreTake(s_mx, portMAX_DELAY);
       if (!s_hold) {
-        for (int i = 0; i < N_JOBS; i++) {
-          if (!s_jobs[i].buf) continue;
-          job = s_jobs[i];
-          s_jobs[i].buf = nullptr;
-          s_writing = true;
-          break;
+        // files that must be kept first, then the optional ones
+        for (int pass = 0; pass < 2 && !job.buf; pass++) {
+          for (int i = 0; i < N_JOBS; i++) {
+            if (!s_jobs[i].buf || s_jobs[i].optional != (pass == 1)) continue;
+            job = s_jobs[i];
+            s_jobs[i].buf = nullptr;
+            s_cur = job;
+            s_writing = true;
+            break;
+          }
         }
       }
       xSemaphoreGive(s_mx);
       if (!job.buf) break;
       writeFile(*job.fs, job.path, job.buf, job.len, true);
-      free(job.buf);
       xSemaphoreTake(s_mx, portMAX_DELAY);
+      s_cur.buf = nullptr;                     // peek() no longer reads it
       s_writing = false;
       xSemaphoreGive(s_mx);
+      free(job.buf);
     }
   }
 }
@@ -149,7 +158,7 @@ static bool pending() {
   return p;
 }
 
-bool submit(fs::FS& fs, const char* path, uint8_t* buf, size_t len) {
+bool submit(fs::FS& fs, const char* path, uint8_t* buf, size_t len, bool optional) {
   if (!buf) return false;
   if (strlen(path) >= sizeof(s_jobs[0].path) || !start()) {
     writeNow(fs, path, buf, len);
@@ -170,7 +179,12 @@ bool submit(fs::FS& fs, const char* path, uint8_t* buf, size_t len) {
   } else {
     for (int i = 0; i < N_JOBS; i++) if (!s_jobs[i].buf) { slot = i; break; }
   }
-  if (slot < 0) {                              // all slots busy (doesn't happen with two files)
+  if (slot < 0 && optional) {                  // queue full: a copy we can do without
+    xSemaphoreGive(s_mx);
+    free(buf);
+    return false;
+  }
+  if (slot < 0) {                              // queue full of other files (very rare)
     xSemaphoreGive(s_mx);
     flush();                                   // so two writers never share "<path>.tmp"
     writeNow(fs, path, buf, len);
@@ -180,10 +194,44 @@ bool submit(fs::FS& fs, const char* path, uint8_t* buf, size_t len) {
   s_jobs[slot].fs = &fs;
   snprintf(s_jobs[slot].path, sizeof(s_jobs[slot].path), "%s", path);
   s_jobs[slot].len = len;
+  s_jobs[slot].optional = optional;
   s_jobs[slot].buf = buf;
   xSemaphoreGive(s_mx);
   xTaskNotifyGive(s_task);
   return true;
+}
+
+static bool same(const Job& j, fs::FS& fs, const char* path) {
+  return j.buf && j.fs == &fs && strcmp(j.path, path) == 0;
+}
+
+int peek(fs::FS& fs, const char* path, uint8_t* dest, size_t max) {
+  if (!s_mx) return -1;
+  int n = -1;
+  xSemaphoreTake(s_mx, portMAX_DELAY);
+  const Job* j = nullptr;
+  for (int i = 0; i < N_JOBS && !j; i++) if (same(s_jobs[i], fs, path)) j = &s_jobs[i];
+  if (!j && same(s_cur, fs, path)) j = &s_cur;
+  if (j) {
+    n = (int)(j->len < max ? j->len : max);
+    memcpy(dest, j->buf, n);
+  }
+  xSemaphoreGive(s_mx);
+  return n;
+}
+
+void cancel(fs::FS& fs, const char* path) {
+  if (!s_mx) return;
+  for (;;) {
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    for (int i = 0; i < N_JOBS; i++)
+      if (same(s_jobs[i], fs, path)) { free(s_jobs[i].buf); s_jobs[i].buf = nullptr; }
+    const bool busy = same(s_cur, fs, path);
+    if (busy) s_urgent = true;                 // let it finish without waiting for quiet
+    xSemaphoreGive(s_mx);
+    if (!busy) { s_urgent = false; return; }
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
 }
 
 void flush(uint32_t timeout_ms) {
@@ -215,13 +263,15 @@ void release() { s_hold = false; }
 
 #else  // no RTOS task: write straight away
 
-bool submit(fs::FS& fs, const char* path, uint8_t* buf, size_t len) {
+bool submit(fs::FS& fs, const char* path, uint8_t* buf, size_t len, bool) {
   if (!buf) return false;
   writeNow(fs, path, buf, len);
   free(buf);
   return false;
 }
 void setRestartHook(void (*)()) {}
+int peek(fs::FS&, const char*, uint8_t*, size_t) { return -1; }
+void cancel(fs::FS&, const char*) {}
 void flush(uint32_t) {}
 void hold() {}
 void release() {}

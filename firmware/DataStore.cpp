@@ -661,6 +661,10 @@ uint8_t DataStore::getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_b
   char path[64];
   makeBlobPath(key, key_len, path, sizeof(path));
 
+  const int queued = AsyncSave::peek(*_fs, path, dest_buf, 255);   // not written yet?
+  if (queued >= 0) return (uint8_t)queued;
+  AsyncSave::recover(*_fs, path);   // a save a reset cut short
+
   if (_fs->exists(path)) {
     File f = openRead(_fs, path);
     if (f) {
@@ -672,9 +676,19 @@ uint8_t DataStore::getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_b
   return 0; // not found
 }
 
+// A copy of each contact's last advert (for Share), written on every advert
+// heard from a contact. Even this small write could hold the main loop up for
+// a second on a busy SPIFFS, so it goes to AsyncSave too; if its queue is
+// full the copy is skipped (the next advert brings it again).
 bool DataStore::putBlobByKey(const uint8_t key[], int key_len, const uint8_t src_buf[], uint8_t len) {
   char path[64];
   makeBlobPath(key, key_len, path, sizeof(path));
+
+  uint8_t* buf = AsyncSave::alloc(len);
+  if (buf) {
+    memcpy(buf, src_buf, len);
+    return AsyncSave::submit(*_fs, path, buf, len, true);
+  }
 
   File f = openWrite(_fs, path);
   if (f) {
@@ -691,6 +705,7 @@ bool DataStore::deleteBlobByKey(const uint8_t key[], int key_len) {
   char path[64];
   makeBlobPath(key, key_len, path, sizeof(path));
 
+  AsyncSave::cancel(*_fs, path);   // a queued copy would bring it back
   _fs->remove(path);
   
   return true; // return true even if file did not exist
