@@ -12,7 +12,7 @@
 enum SetItem : int {
   SI_NAME = 0, SI_FREQ, SI_SF, SI_BW, SI_CR, SI_PATHMODE, SI_POWER, SI_PRESET,
   SI_BRIGHT, SI_KBLIGHT, SI_TIMEOUT, SI_TZ, SI_ALWAYS, SI_LOCK, SI_LOCKPIN, SI_SOUND, SI_VOL, SI_QUIET, SI_NOTIFY, SI_FLIP, SI_TOUCHMAP, SI_TBSPEED, SI_ADVINT, SI_ADVMOVE, SI_SOSEN, SI_SOSFMT, SI_SOSSTOP, SI_SOSALERT, SI_PWRSAVE, SI_BATTERY, SI_BIGTEXT,
-  SI_GPS, SI_GPSINFO, SI_WIFISSID, SI_WIFIPASS, SI_WIFI, SI_LOCPOL, SI_MANLAT, SI_MANLON, SI_AUTOADD,
+  SI_GPS, SI_GPSINFO, SI_WIFISSID, SI_WIFIPASS, SI_WIFI, SI_LOCPOL, SI_MANLAT, SI_MANLON, SI_AUTOADD, SI_CTCLEAN,
   SI_TELBASE, SI_TELLOC, SI_TELENV,
   SI_DMRETRY, SI_ROOMTRIES,
   SI_ADVERT, SI_ADVERTF, SI_CLEARMSG, SI_CLEARCONTACTS, SI_DLMAP, SI_SDPREP, SI_SDMAPS, SI_BACKUP, SI_RESTORE, SI_SDUPDATE, SI_ABOUT,
@@ -22,7 +22,7 @@ enum SetItem : int {
 static const char* LABELS[SI_COUNT] = {
   "Node name", "Frequency (MHz)", "Spreading factor", "Bandwidth (kHz)", "Coding rate", "Path mode", "TX power (dBm)", "Radio preset setup",
   "Brightness", "Keyboard light", "Screen timeout (s)", "Time zone", "Always-on clock", "Lock screen", "Lock PIN", "Sounds", "Volume", "Quiet now", "Notifications", "Flip display", "Touch mapping", "Trackball speed", "Auto-advert (min)", "Advert on move (m)", "SOS beacon", "SOS format", "SOS auto-stop", "SOS alerts", "Power saver", "Battery", "Large chat text",
-  "GPS module", "GPS info", "WiFi network (SSID)", "WiFi password", "WiFi connect", "Share location in advert", "Manual latitude", "Manual longitude", "Auto-add contacts",
+  "GPS module", "GPS info", "WiFi network (SSID)", "WiFi password", "WiFi connect", "Share location in advert", "Manual latitude", "Manual longitude", "Auto-add contacts", "Remove contacts not heard",
   "Share battery with", "Share position with", "Share sensors with",
   "DM retries", "Room auto-login tries",
   "Send advert (0-hop)", "Send advert (flood)", "Clear message history", "Delete all contacts", "Download maps (WiFi)", "Prepare SD (maps folder)", "Reload SD map packs", "Back up to SD card", "Restore from SD card", "Update firmware", "About"
@@ -130,6 +130,7 @@ static bool isStepItem(int i) {
     case SI_SF: case SI_BW: case SI_CR: case SI_PATHMODE: case SI_POWER:
     case SI_BRIGHT: case SI_KBLIGHT: case SI_TIMEOUT: case SI_TZ: case SI_VOL: case SI_TOUCHMAP:
     case SI_TBSPEED: case SI_ADVINT: case SI_ADVMOVE: case SI_ROOMTRIES: case SI_DMRETRY: case SI_SOSSTOP:
+    case SI_CTCLEAN:
       return true;
     default:
       return false;
@@ -254,6 +255,7 @@ void SettingsScreen::draw() {
       case SI_MANLAT:  snprintf(v, sizeof(v), "%.5f", ui.set.man_lat / 1000000.0); break;
       case SI_MANLON:  snprintf(v, sizeof(v), "%.5f", ui.set.man_lon / 1000000.0); break;
       case SI_AUTOADD: strcpy(v, (p->manual_add_contacts & 1) ? "manual" : "auto"); break;
+      case SI_CTCLEAN: if (ui.cprefs.cleanDays()) snprintf(v, sizeof(v), "%u days", (unsigned)ui.cprefs.cleanDays()); else strcpy(v, "off"); break;
       case SI_TELBASE: case SI_TELLOC: case SI_TELENV: strcpy(v, telemModeName(*telemMode(p, i))); break;
       case SI_DMRETRY: if (ui.dmRetries()) snprintf(v, sizeof(v), "%u", (unsigned)ui.dmRetries()); else strcpy(v, "off"); break;
       case SI_ROOMTRIES: snprintf(v, sizeof(v), "%d", ui.autoLoginMaxTries()); break;
@@ -329,6 +331,7 @@ void SettingsScreen::draw() {
       c.print("picked = Contacts > Telemetry, b/p/s keys");
   }
   else if (item == SI_DMRETRY) c.print("L/R=change  resend a DM that gets no ACK");
+  else if (item == SI_CTCLEAN) c.print("checks every 6 h; keeps favourites, nicknames");
   else if (item == SI_QUIET) c.print("no message sounds/wake until off; SOS sounds");
   else if (item == SI_NOTIFY) c.print("mentions, tones, wake, quiet hours");
   else if (item == SI_SOSALERT) c.print("alarm + full screen for an incoming SOS");
@@ -499,6 +502,25 @@ void SettingsScreen::adjust(int dir) {
       int v = (*m <= TELEM_MODE_ALLOW_ALL) ? *m : TELEM_MODE_DENY;
       *m = (uint8_t)((v + (dir > 0 ? 1 : 2)) % 3);
       break;
+    }
+    case SI_CTCLEAN: {      // off / 30 / 60 / 90 days, wraps; saved in /ctprefs.cfg
+      static const uint8_t DAYS[] = { 0, 30, 60, 90 };
+      int i = 0;
+      while (i < 4 && DAYS[i] != ui.cprefs.cleanDays()) i++;
+      if (i >= 4) i = 0;
+      i = (i + 4 + dir) % 4;
+      ui.cprefs.setCleanDays(DAYS[i]);
+      if (DAYS[i]) {
+        const uint32_t now = ui.epochNow();
+        char t[56];
+        if (!ContactPrefs::clockOk(now)) snprintf(t, sizeof(t), "Waits until the clock is set");
+        else {
+          int n = ui.cprefs.staleCount(ui.mesh, now, DAYS[i]);
+          snprintf(t, sizeof(t), "%d older now; first check in 10 min", n);
+        }
+        ui.toast(t, C_YELLOW);
+      }
+      return;
     }
     case SI_DMRETRY: {      // off / 1 / 2 / 3, wraps so Enter cycles; own file, not DeckSettings
       int n = ((int)ui.dmRetries() + dir + UITask::DM_RETRIES_MAX + 1) % (UITask::DM_RETRIES_MAX + 1);

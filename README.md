@@ -53,6 +53,14 @@ Rendered at the T-Deck's native 320×240 display resolution.
 - New-message popups, wake-on-message, alert tones with volume control
 - One-tap quick canned messages ("On my way", "OK", "SOS"...) — click the empty compose bar; `e` in the list edits one
 
+**Contacts**
+- Type to filter by name; trackball right (or tap the chip by the filter) to sort by name, last heard, distance or type, and to show only chat nodes, repeaters, rooms, sensors or favourites - the choice is remembered
+- **Favourites** (`*`, or Favourite in a contact's menu) list first with a star, also in Chat's contact picker - the same favourite flag the MeshCore apps use
+- **Nicknames**: give a contact your own name for it, shown in Contacts and Chat; Details still shows the name it advertises
+- **Share as QR code**: any contact, or your own node, as the `meshcore://contact/add` link the MeshCore phone apps scan
+- **Select many** (or long-press a row) to tick contacts and remove them with one confirm; "Remove not heard for N days" with a count first
+- Optional automatic clean-up of contacts not heard for 30/60/90 days (Settings, off by default) - never favourites or nicknamed contacts
+
 **Map**
 - Built-in offline vector map - no tile files or SD card needed
 - Worldwide coastlines + extra detail for UK/Europe, 285 city labels, 9 zoom levels

@@ -8,6 +8,7 @@
 #include "DeckHW.h"
 #include "MessageStore.h"
 #include "MuteList.h"
+#include "ContactPrefs.h"
 #include "Reactions.h"
 #include "DeliveryTrack.h"
 #include "SDMap.h"
@@ -374,7 +375,8 @@ public:
   bool renameChannel(int mesh_idx, const char* name);
   bool rekeyChannel(int mesh_idx, const char* psk_base64);        // empty = new random key
   bool removeChannel(int mesh_idx);                               // clear slot (companion-compatible)
-  void openQR(const char* url);
+  // title: status bar text on the QR screen (nullptr = "QR link")
+  void openQR(const char* url, const char* title = nullptr);
 
   // mute / block (roadmap #6, persisted in /mute.cfg)
   MuteList mutes;
@@ -388,6 +390,13 @@ public:
   int  pendingThread() const { return _pending_thread; }
   void clearPendingThread() { _pending_thread = -1; }
   const char* qrUrl() const { return _qr_url; }
+  const char* qrTitle() const { return _qr_title; }
+  // contacts extras: nicknames, list sort/filter, clean-up (/ctprefs.cfg)
+  ContactPrefs cprefs;
+  // Official: meshcore://contact/add?name=...&public_key=<hex>&type=<n>
+  bool contactShareUrl(const uint8_t* pub_key, const char* name, uint8_t type, char* out, size_t sz);
+  // A chat thread's name as shown: the contact's nickname if it has one
+  const char* threadTitle(const DeckThread* t) const;
 
   // terminal
   void termLog(uint16_t color, const char* fmt, ...);
@@ -546,7 +555,8 @@ private:
 
   // pending nav
   int _pending_thread = -1;
-  char _qr_url[128];
+  char _qr_url[256];               // a contact share URL is up to ~210 chars
+  char _qr_title[32];
 
   // terminal ring
   TermLine* _term = nullptr;

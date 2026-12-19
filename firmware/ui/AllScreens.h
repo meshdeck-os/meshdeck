@@ -219,16 +219,61 @@ public:
   bool nav(NavEvent e) override;
   bool touch(const TouchEvent& e) override;
 private:
-  void action(int which);
-  void rebuildFilter();
+  // M_SELECT: tick several contacts, then remove them with one confirm.
+  // The others are full-screen pages over the list.
+  enum Mode : uint8_t { M_LIST = 0, M_SELECT, M_DETAILS, M_NICK, M_CONFIRM };
+  enum MenuKind : uint8_t { MK_CONTACT = 0, MK_LIST, MK_SELECT };
+  enum ConfirmKind : uint8_t { CF_ONE = 0, CF_MARKED, CF_STALE };
+  struct SortRow;                   // ContactsScreen.cpp
+
+  void action(int act);             // a menu entry (A_* in ContactsScreen.cpp)
+  void rebuildFilter(bool keep_sel = true);
   int  filteredCount() const { return _fn; }
   int  _built_n = -1;               // contact count when the list was last built
   uint32_t _built_ms = 0;           // and when
   int  realIndex(int filtered_i) const;   // filtered row -> contact idx
+  bool selContact(ContactInfo& ct) const; // the highlighted contact
+  void resetFilter();
 
+  // menus
+  void openMenu(uint8_t kind);
+  void closeMenu() { _menu = -1; }
+  void menuStep(int act, int dir);  // left/right on a value row (sort, show, days)
+  void menuLabel(int act, char* out, size_t n, bool fav, bool blocked) const;
+  void menuRect(int& x, int& y, int& w, int& h, int& vis) const;
+  void drawMenu();
+
+  // per-contact actions
+  void toggleFav(const uint8_t* pub);
+  void startNick(const ContactInfo& ct);
+  void showQR(const ContactInfo& ct);
+  void showMyQR();
+  void askRemove(uint8_t kind);
+  void doRemove();
+
+  // select mode (marks kept by public-key prefix, PSRAM)
+  bool isMarked(const uint8_t* pub) const;
+  void setMark(const uint8_t* pub, bool on);
+  void markAllShown();
+  void enterSelect();
+  bool rowPub(int fi, uint8_t* pub6) const;   // key prefix of a filtered row
+
+  // pages
+  void drawRow(int fi, int y, bool sel);
+  void drawDetails();
+  void drawNick();
+  void drawConfirm();
+  void saveNick();
+
+  Mode _mode = M_LIST;
   int _sel = 0;
   int _top = 0;
-  int _menu = -1;
+  int _menu = -1;                   // highlighted menu entry, -1 = closed
+  int _mtop = 0;                    // first menu entry shown
+  uint8_t _mkind = MK_CONTACT;
+  static constexpr int MENU_MAX = 16;
+  uint8_t _mact[MENU_MAX];          // A_* of each entry
+  int _mn = 0;
 
   char _filter[20] = {0};   // MUST be zeroed - garbage here looks like a filter
   int  _flen = 0;
@@ -236,7 +281,24 @@ private:
   static constexpr int FMAP_MAX = 350;
   int  _fmap[FMAP_MAX];
   int  _fn = 0;
+  SortRow* _rows = nullptr;         // FMAP_MAX sort keys, PSRAM (parallel to _fmap)
   TouchScroll _ts;          // finger drag scrolls the list
+  TouchScroll _mts;         // and the menu, when it is longer than the screen
+
+  uint8_t* _marks = nullptr;        // FMAP_MAX x 6-byte key prefixes, PSRAM
+  int  _nmark = 0;
+
+  uint8_t _pub[PUB_KEY_SIZE];       // contact the details / nickname / remove page is about
+  char _nick[CT_NICK_LEN + 1] = {0};
+  int  _nlen = 0;
+  uint8_t _cf_kind = CF_ONE;
+  int  _cf_count = 0;
+  int  _cf_favs = 0;                // favourites among them
+  int  _cf_btn = 0;                 // 0 = Cancel (default), 1 = Remove
+  uint32_t _cf_ms = 0;              // when the confirm page opened (ignore a double tap)
+  uint8_t _stale_days = 30;         // List menu "Remove not heard for N days"
+  Mode _back = M_LIST;              // where the nickname / confirm page returns to
+  bool _resume = false;             // back from the QR screen: keep the page and highlight
 };
 // ---------------------------------------------------------------- Map (classic)
 
@@ -924,7 +986,7 @@ public:
   bool nav(NavEvent e) override;
   bool touch(const TouchEvent& e) override;
   static constexpr int MAX_BK = 20;      // backups listed (the newest ones)
-  static constexpr int MAX_FILES = 12;   // files in one backup
+  static constexpr int MAX_FILES = 13;   // files in one backup
 private:
   enum Mode : uint8_t { ASK, DONE, LIST, DETAIL, CONFIRM1, CONFIRM2 };
   enum FileSt : uint8_t { FS_OK = 0, FS_MISSING, FS_SIZE, FS_CRC };

@@ -6,7 +6,8 @@ extern "C" {
 void QRScreen::draw() {
   GFXcanvas16& c = ui.cv();
   c.fillScreen(C_BG);
-  ui.drawStatusBar("QR link");
+  const char* title = ui.qrTitle();
+  ui.drawStatusBar(title && title[0] ? title : "QR link");
 
   const char* url = ui.qrUrl();
   if (!url || !url[0]) {

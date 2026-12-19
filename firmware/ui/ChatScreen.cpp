@@ -771,12 +771,16 @@ void ChatScreen::rebuildContactPicker() {
   _cn = 0;
   if (!ui.mesh) return;
   int n = ui.mesh->getNumContacts();
-  for (int i = 0; i < n && _cn < CMAP_MAX; i++) {
-    ContactInfo ct;
-    if (!ui.mesh->getContactByIdx(i, ct)) continue;
-    if (ct.type == ADV_TYPE_NONE) continue;
-    if (!ct.name[0]) continue;
-    _cmap[_cn++] = i;
+  // two passes: favourites first, then the rest, each in table order
+  for (int pass = 0; pass < 2; pass++) {
+    for (int i = 0; i < n && _cn < CMAP_MAX; i++) {
+      ContactInfo ct;
+      if (!ui.mesh->getContactByIdx(i, ct)) continue;
+      if (ct.type == ADV_TYPE_NONE) continue;
+      if (!ct.name[0]) continue;
+      if (ContactPrefs::isFav(ct) != (pass == 0)) continue;
+      _cmap[_cn++] = i;
+    }
   }
   if (_csel >= _cn) _csel = _cn ? _cn - 1 : 0;
   if (_csel < 0) _csel = 0;
@@ -1189,7 +1193,7 @@ void ChatScreen::drawMsgInfo() {
   c.setCursor(8, y);
   {
     char nm[64];
-    Emo::fit(nm, sizeof(nm), out ? "You" : (m->sender[0] ? m->sender : t->title),
+    Emo::fit(nm, sizeof(nm), out ? "You" : (m->sender[0] ? m->sender : ui.threadTitle(t)),
              MI_REACT_X - 8 - 6, 2);
     c.print(nm);
   }
@@ -1432,7 +1436,7 @@ void ChatScreen::drawContactPicker() {
     char into[80];
     if (t && t->title[0]) {
       char nm[64];
-      Emo::fit(nm, sizeof(nm), t->title, 23 * 6);
+      Emo::fit(nm, sizeof(nm), ui.threadTitle(t), 23 * 6);   // nickname, if set
       snprintf(into, sizeof(into), "into: %s%s", t->kind == TK_CHANNEL ? "#" : "", nm);
     } else {
       strcpy(into, "into current chat");
@@ -1470,8 +1474,15 @@ void ChatScreen::drawContactPicker() {
     c.fillCircle(16, y + rh / 2 - 1, 5, tc);
     c.setTextColor(on ? C_FG : C_FG_DIM);
     char nm[72];
-    Emo::fit(nm, sizeof(nm), ct.name[0] ? ct.name : "?", 29 * 6);
+    const bool fav = ContactPrefs::isFav(ct);
+    const char* dn = ui.cprefs.displayName(ct);
+    Emo::fit(nm, sizeof(nm), dn && dn[0] ? dn : "?", (fav ? 27 : 29) * 6);
     c.setCursor(28, y + 5);
+    if (fav) {                       // favourite: a star before the name
+      c.setTextColor(C_YELLOW);
+      c.print("* ");
+      c.setTextColor(on ? C_FG : C_FG_DIM);
+    }
     c.print(nm);
     if (on) {
       c.setTextColor(C_ACCENT);
@@ -1677,7 +1688,7 @@ void ChatScreen::drawDeleteConfirm() {
   DeckThread* t = cur();
   c.setTextSize(1);
   char nm[64];
-  Emo::fit(nm, sizeof(nm), t ? t->title : "?", 27 * 6);
+  Emo::fit(nm, sizeof(nm), t ? ui.threadTitle(t) : "?", 27 * 6);
   char line[80];
   c.setTextColor(C_FG);
   c.setTextSize(2);
@@ -2584,7 +2595,7 @@ void ChatScreen::draw() {
       if (!tt) continue;
 
       char nm[48];
-      Emo::fit(nm, sizeof(nm), tt->title, 15 * 6);
+      Emo::fit(nm, sizeof(nm), ui.threadTitle(tt), 15 * 6);   // a contact's nickname, if set
       char label[52];
       snprintf(label, sizeof(label), "%s%s",
                tt->kind == TK_CHANNEL ? "#" : "", nm);
