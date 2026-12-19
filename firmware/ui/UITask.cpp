@@ -1416,7 +1416,14 @@ void UITask::onContactMsg(const ContactInfo& from, const char* text, uint32_t se
     Sos::onMessage(*this, sos_from, sos_body, true, 0, place, from.id.pub_key, ts);
   }
   // Find my T-Deck: the code word in a DM from a contact (not a room) sounds the alarm
-  if (from.type == ADV_TYPE_CHAT) Find::onDM(*this, sender_clean, body_clean, from.id.pub_key);
+  if (from.type == ADV_TYPE_CHAT) {
+    char find_from[MD_SENDER_LEN], find_body[MD_TEXT_LEN];  // Find screen prints ASCII
+    StrHelper::strncpy(find_from, sender_clean, sizeof(find_from));
+    StrHelper::strncpy(find_body, body_clean, sizeof(find_body));
+    sanitizeAscii(find_from);
+    sanitizeAscii(find_body);
+    Find::onDM(*this, find_from, find_body, from.id.pub_key);
+  }
 
   char buf[48];
   if (from.type == ADV_TYPE_ROOM)
