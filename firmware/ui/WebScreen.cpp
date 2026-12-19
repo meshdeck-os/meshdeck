@@ -2,6 +2,9 @@
 #include "Theme.h"
 #include <WiFi.h>
 #include <WebServer.h>
+#include <esp_heap_caps.h>
+#include <lwip/sockets.h>
+#include <errno.h>
 #include "../DeckBLE.h"
 #include "Find.h"
 
@@ -79,6 +82,37 @@ document.addEventListener('keydown',e=>{if(e.target===ti)return;
  if(code){fetch('/key?c='+code);e.preventDefault();}});
 </script></body></html>)HTML";
 
+// The frame being sent to the browser (one viewer at a time).
+static WiFiClient s_scr_client;
+static uint8_t*   s_scr_buf = nullptr;   // copy of the framebuffer (PSRAM)
+static size_t     s_scr_cap = 0;
+static size_t     s_scr_len = 0, s_scr_off = 0;
+static uint32_t   s_scr_ms = 0;          // last time the browser took some
+static bool       s_scr_on = false;
+
+static const uint32_t SCR_SLICE_MS = 10;     // sending per loop pass, at most
+static const uint32_t SCR_STALL_MS = 5000;   // no progress for this long: give up
+
+static void scrEnd() {
+  if (s_scr_on) s_scr_client.stop();
+  s_scr_on = false;
+}
+
+// Called every loop pass: push what the socket will take without waiting.
+void UITask::remoteScreenPoll() {
+  if (!s_scr_on) return;
+  if (!s_scr_client.connected()) { scrEnd(); return; }
+  const int fd = s_scr_client.fd();
+  const uint32_t t0 = millis();
+  while (s_scr_off < s_scr_len && millis() - t0 < SCR_SLICE_MS) {
+    const int w = send(fd, s_scr_buf + s_scr_off, s_scr_len - s_scr_off, MSG_DONTWAIT);
+    if (w > 0) { s_scr_off += w; s_scr_ms = millis(); continue; }
+    if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK) { scrEnd(); return; }
+    break;                                      // socket full: next pass
+  }
+  if (s_scr_off >= s_scr_len || millis() - s_scr_ms > SCR_STALL_MS) scrEnd();
+}
+
 void UITask::startRemoteScreen() {
   if (_remote_on) return;
   if (wifiState() != 2) { toast("Connect WiFi first", C_YELLOW); return; }
@@ -92,23 +126,26 @@ void UITask::startRemoteScreen() {
 
   _web->on("/screen.rgb565", [this]() {
     GFXcanvas16& c = cv();
-    size_t n = (size_t)c.width() * (size_t)c.height() * 2;
+    const size_t n = (size_t)c.width() * (size_t)c.height() * 2;
+    if (!s_scr_buf || s_scr_cap < n) {
+      if (s_scr_buf) heap_caps_free(s_scr_buf);
+      s_scr_buf = (uint8_t*)heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+      s_scr_cap = s_scr_buf ? n : 0;
+    }
+    if (!s_scr_buf) { _web->send(503, "text/plain", "no memory"); return; }
+    scrEnd();                                   // a frame still going out: drop it
+    memcpy(s_scr_buf, c.getBuffer(), n);        // copy now, so the picture can't tear
+    _web->sendHeader("Cache-Control", "no-store");
     _web->setContentLength(n);
     _web->send(200, "application/octet-stream", "");
-    // Stream the framebuffer in small chunks, yielding between each so the
-    // LoRa mesh loop and the RTOS watchdog keep running (a single 150 KB
-    // blocking write starves the radio and resets the device).
-    WiFiClient client = _web->client();
-    const uint8_t* buf = (const uint8_t*)c.getBuffer();
-    size_t sent = 0;
-    const size_t CHUNK = 1460;                 // ~one TCP segment
-    while (sent < n && client.connected()) {
-      size_t want = (n - sent) < CHUNK ? (n - sent) : CHUNK;
-      size_t wrote = client.write(buf + sent, want);
-      if (wrote == 0) { delay(1); }             // TCP buffer full: let it drain
-      else sent += wrote;
-      yield();                                  // feed the watchdog, run other tasks
-    }
+    // The pixels go out from remoteScreenPoll(), a slice per loop pass, so a
+    // slow or stalled browser can't hold the device up (it used to wait here
+    // until the whole 150 KB was sent: 4-7 s on a busy WiFi, or forever).
+    s_scr_client = _web->client();              // keeps the socket open after this handler
+    s_scr_len = n;
+    s_scr_off = 0;
+    s_scr_ms = millis();
+    s_scr_on = true;
   });
 
   _web->on("/tap", [this]() {
@@ -152,6 +189,8 @@ void UITask::startRemoteScreen() {
 }
 
 void UITask::stopRemoteScreen() {
+  scrEnd();
+  if (s_scr_buf) { heap_caps_free(s_scr_buf); s_scr_buf = nullptr; s_scr_cap = 0; }
   if (_web) { _web->stop(); delete _web; _web = nullptr; }
   WiFi.setSleep(true);                       // back to saving power
   _remote_url[0] = 0;
