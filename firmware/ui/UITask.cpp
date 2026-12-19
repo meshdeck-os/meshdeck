@@ -13,6 +13,7 @@
 #include "Notify.h"
 #include "Emoji.h"
 #include "Display.h"
+#include "Find.h"
 #include <helpers/TxtDataHelpers.h>
 #include <helpers/AdvertDataHelpers.h>
 #include <helpers/ChannelDetails.h>
@@ -330,6 +331,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   Notify::loadCfg();              // mentions, sounds, wake, quiet hours (/notify.cfg)
   Display::loadCfg();             // theme and text size (/display.cfg)
   Display::apply(*this);
+  Find::loadCfg();                // Find my T-Deck code word (/find.cfg)
   // Auto-login saved rooms a few seconds after boot (mesh + paths settle)
   if (_room_cred_n > 0) _auto_login_at = millis() + 8000;
 
@@ -370,6 +372,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
   _screens[SCR_SOSALERT]  = new SosAlertScreen(*this);
   _screens[SCR_NOTIFY]    = new NotifyScreen(*this);
   _screens[SCR_DISPLAY]   = new DisplayScreen(*this);
+  _screens[SCR_FIND]      = new FindScreen(*this);
 
 
   termLog(C_TERM_SYS, "MeshDeck v%s on MeshCore %s", MESHDECK_VERSION, FIRMWARE_VERSION);
@@ -1411,6 +1414,15 @@ void UITask::onContactMsg(const ContactInfo& from, const char* text, uint32_t se
     sanitizeAscii(sos_from);
     sanitizeAscii(sos_body);
     Sos::onMessage(*this, sos_from, sos_body, true, 0, place, from.id.pub_key, ts);
+  }
+  // Find my T-Deck: the code word in a DM from a contact (not a room) sounds the alarm
+  if (from.type == ADV_TYPE_CHAT) {
+    char find_from[MD_SENDER_LEN], find_body[MD_TEXT_LEN];  // Find screen prints ASCII
+    StrHelper::strncpy(find_from, sender_clean, sizeof(find_from));
+    StrHelper::strncpy(find_body, body_clean, sizeof(find_body));
+    sanitizeAscii(find_from);
+    sanitizeAscii(find_body);
+    Find::onDM(*this, find_from, find_body, from.id.pub_key);
   }
 
   char buf[48];
@@ -2516,6 +2528,7 @@ void UITask::loop() {
     sendSOSNow();
   }
   Sos::loop(*this);                        // received SOS: pop-up + alarm
+  Find::loop(*this);                       // Find my T-Deck alarm
 
   // NTP clock sync: when WiFi is connected, fetch UTC once and set the RTC.
   if (wifiState() == 2) {
@@ -2686,7 +2699,7 @@ bool UITask::lockNow() {
 // and first-boot setup. It is still there when you leave them.
 bool UITask::lockShowing() const {
   return _lock && _lock->showing() && _cur != SCR_VOICE && _cur != SCR_SOSALERT &&
-         _cur != SCR_ONBOARD;
+         _cur != SCR_FIND && _cur != SCR_ONBOARD;
 }
 
 // Remap a letter key to the number/symbol printed on it (T-Deck legend), used
@@ -2787,6 +2800,13 @@ void UITask::dispatchInput() {
 
   // A layer the trackball switched on in a text field ends with the field.
   if (_sym_field && _sym_shift && !(_screens[_cur] && _screens[_cur]->textFieldOpen())) symOff();
+
+  // Find my T-Deck alarm: any key, ball move or touch stops it, whatever is on
+  // screen (the lock stays locked), and is not passed on.
+  if (Find::active() && (k || nv != NAV_NONE || has_touch)) {
+    Find::stop(*this);
+    return;
+  }
 
   if (!hw.isDisplayOn()) {
     if (k || nv != NAV_NONE || has_touch) {

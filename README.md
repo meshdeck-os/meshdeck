@@ -95,6 +95,7 @@ Rendered at the T-Deck's native 320×240 display resolution.
 - **Radio diagnostics**: live frequency / SF / bandwidth / coding rate, time since last packet, RSSI & SNR, and a received-packet counter — the fast way to check you're hearing other nodes
 - **Auto-advert**: optional periodic advert (5/15/30/60 min) so nearby nodes keep discovering you hands-free
 - **SOS beacon**: repeatedly broadcasts your location on the public channel until cancelled — won't arm without a GPS fix or a manual position set
+- **Find my T-Deck**: a loud alarm that flashes the screen and keyboard light, even with Sounds off. Set it off with the red button on the Remote screen page, a DM of your code word from another node (Settings → Find code word; it answers with the battery level), or the code word on the T-Deck's own web page on your WiFi. Any key stops it; it stops by itself after 2 minutes
 - **GPS ready**: plug an external UART/Grove GPS module into the T-Deck and enable it in Settings → GPS for live position in adverts, the map and SOS
 
 **Extras MeshOS doesn't have**

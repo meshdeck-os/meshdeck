@@ -3,6 +3,7 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include "../DeckBLE.h"
+#include "Find.h"
 
 /*
  * Remote screen: a tiny web server that mirrors the T-Deck's framebuffer to a
@@ -14,6 +15,7 @@
  *   GET /tap?x=&y=       -> inject a screen tap
  *   GET /key?c=          -> inject a key (ASCII code)
  *   GET /nav?e=          -> inject a nav event (1=up 2=down 3=left 4=right 5=select 6=back)
+ *   GET /find            -> Find my T-Deck: loud alarm + flashing screen (Find.h)
  *   /files, /files/api/... -> SD card files (FilesScreen.cpp; only while the Files app is open)
  *   /update, /update/api/... -> firmware update (UpdateScreen.cpp; only while Settings > Update firmware is open)
  */
@@ -29,6 +31,7 @@ canvas{border:2px solid #2b3138;border-radius:8px;image-rendering:pixelated;
 .pad{margin:14px auto;display:grid;grid-template-columns:repeat(3,72px);gap:8px;justify-content:center}
 button{font-size:20px;padding:14px 0;border:0;border-radius:8px;background:#222a31;color:#e6edf3;cursor:pointer}
 button:active{background:#3a4650}
+#find{background:#7a1f1f;width:228px;margin-top:4px}
 #t{margin-top:6px;padding:12px;width:min(640px,96vw);box-sizing:border-box;border-radius:8px;
  border:1px solid #333;background:#11151a;color:#e6edf3;font-size:16px}
 .hint{color:#8a949c;font-size:13px;margin-top:8px}
@@ -41,6 +44,7 @@ button:active{background:#3a4650}
  <span></span><button data-nav="2">&#9660;</button><span></span>
  <button data-nav="6">Back</button><button data-key="8">&#9003;</button><button data-key="13">Enter</button>
 </div>
+<button id="find">Find my T-Deck</button><br>
 <input id="t" placeholder="tap here to type on the device">
 <div class="hint">click the screen to tap &middot; use the buttons or your keyboard</div>
 <script>
@@ -60,7 +64,8 @@ frame();
 c.addEventListener('click',e=>{const r=c.getBoundingClientRect();
  fetch('/tap?x='+Math.round((e.clientX-r.left)*W/r.width)+'&y='+Math.round((e.clientY-r.top)*H/r.height));});
 document.querySelectorAll('button').forEach(bn=>bn.addEventListener('click',()=>{
- if(bn.dataset.nav)fetch('/nav?e='+bn.dataset.nav);
+ if(bn.id==='find')fetch('/find');
+ else if(bn.dataset.nav)fetch('/nav?e='+bn.dataset.nav);
  else if(bn.dataset.key)fetch('/key?c='+bn.dataset.key);}));
 const ti=document.getElementById('t');
 ti.addEventListener('input',()=>{for(const ch of ti.value)fetch('/key?c='+ch.charCodeAt(0));ti.value='';});
@@ -78,6 +83,7 @@ void UITask::startRemoteScreen() {
   if (_remote_on) return;
   if (wifiState() != 2) { toast("Connect WiFi first", C_YELLOW); return; }
 
+  Find::webStop();                 // the Find-only listener gives up port 80
   _web = new WebServer(80);
 
   _web->on("/", [this]() {
@@ -120,6 +126,11 @@ void UITask::startRemoteScreen() {
   _web->on("/nav", [this]() {
     int e = _web->arg("e").toInt();
     if (e >= 1 && e <= 6) _inj_nav = e;
+    _web->send(200, "text/plain", "ok");
+  });
+
+  _web->on("/find", [this]() {
+    Find::request("remote screen");
     _web->send(200, "text/plain", "ok");
   });
 
