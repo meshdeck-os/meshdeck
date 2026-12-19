@@ -138,8 +138,25 @@ void DeckHW::setRotationFlip(bool flip) {
   if (_tft) _tft->setRotation(flip ? 1 : 3);
 }
 
+// Night theme: any pixel with green or blue in it becomes red at ~70% of its
+// brightest channel. Pure reds (the Night palette) are left alone, so running
+// this again on the same canvas changes nothing.
+static void nightFilter(uint16_t* px, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    const uint16_t p = px[i];
+    if (!(p & 0x07FF)) continue;                 // already pure red (or black)
+    uint16_t m = p >> 11;                        // 5-bit red
+    const uint16_t g = (p >> 6) & 0x1F;          // green, top 5 of its 6 bits
+    const uint16_t b = p & 0x1F;
+    if (g > m) m = g;
+    if (b > m) m = b;
+    px[i] = (uint16_t)(((m * 11) >> 4) << 11);
+  }
+}
+
 void DeckHW::push() {
   if (_tft && _canvas && _disp_on) {
+    if (_night) nightFilter(_canvas->getBuffer(), (size_t)SCREEN_W * SCREEN_H);
     _tft->drawRGBBitmap(0, 0, _canvas->getBuffer(), SCREEN_W, SCREEN_H);
   }
 }

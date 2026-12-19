@@ -56,8 +56,8 @@ bool LineEdit::right() {
 }
 
 // next / previous display unit from byte offset p (within buf[0..len))
-static int nextAt(const char* buf, int len, int p, int* px) {
-  const int n = Emo::cluster(buf + p, 1, px);
+static int nextAt(const char* buf, int len, int p, int* px, int ts = 1) {
+  const int n = Emo::cluster(buf + p, ts, px);
   int q = p + (n > 0 ? n : 1);
   return q > len ? len : q;
 }
@@ -93,31 +93,33 @@ void LineEdit::set(const char* s) {
 }
 
 void LineEdit::draw(Adafruit_GFX& g, int x, int y, int w, uint16_t fg, uint16_t caret_col,
-                    uint16_t mark_col, bool caret) {
+                    uint16_t mark_col, bool caret, int scale) {
   fixup();
-  if (w < 6) w = 6;
+  if (scale < 1) scale = 1;
+  if (w < 6 * scale) w = 6 * scale;
   // Widths are in px (an emoji is wider than a letter): the canvas draws UTF-8
-  // with colour emoji (DeckCanvas), and Emo::cluster measures the same widths.
+  // with colour emoji (DeckCanvas), and Emo::cluster measures the same widths
+  // at the same text size.
   // keep the cursor inside the window...
-  while (view < cur && Emo::widthN(buf + view, cur - view) > w) {
+  while (view < cur && Emo::widthN(buf + view, cur - view, scale) > w) {
     int px;
-    view = nextAt(buf, len, view, &px);
+    view = nextAt(buf, len, view, &px, scale);
   }
   // ...and don't leave empty room on the right while text is hidden on the left
   while (view > 0) {
     const int p = Emo::prevCluster(buf, view);
-    if (Emo::widthN(buf + p, len - p) > w) break;
+    if (Emo::widthN(buf + p, len - p, scale) > w) break;
     view = p;
   }
 
-  g.setTextSize(1);
+  g.setTextSize(scale);
   g.setTextWrap(false);
   g.setTextColor(fg);
   g.setCursor(x, y);
   int px_used = 0, p = view;
   while (p < len) {
     int px;
-    const int q = nextAt(buf, len, p, &px);
+    const int q = nextAt(buf, len, p, &px, scale);
     if (px_used + px > w) break;
     for (int i = p; i < q; i++) {
       const uint8_t ch = (uint8_t)buf[i];
@@ -126,26 +128,30 @@ void LineEdit::draw(Adafruit_GFX& g, int x, int y, int w, uint16_t fg, uint16_t 
     px_used += px;
     p = q;
   }
+  g.setTextSize(1);
   g.setTextColor(mark_col);
-  if (view > 0) { g.setCursor(x - 7, y); g.write('<'); }
-  if (p < len)  { g.setCursor(x + w + 1, y); g.write('>'); }
+  const int my = y + 4 * (scale - 1);         // marks: 1x, centred on the line
+  if (view > 0) { g.setCursor(x - 7, my); g.write('<'); }
+  if (p < len)  { g.setCursor(x + w + 1, my); g.write('>'); }
 
   if (caret) {
     // I-beam in the 1 px gap between characters; the serifs sit above and
     // below the glyph rows so they never cover a letter.
-    const int cx = x + Emo::widthN(buf + view, cur - view) - 1;
-    g.drawFastVLine(cx, y - 2, 12, caret_col);
+    const int cx = x + Emo::widthN(buf + view, cur - view, scale) - 1;
+    const int h = 8 * scale;
+    g.drawFastVLine(cx, y - 2, h + 4, caret_col);
     g.drawFastHLine(cx - 1, y - 2, 3, caret_col);
-    g.drawFastHLine(cx - 1, y + 9, 3, caret_col);
+    g.drawFastHLine(cx - 1, y + h + 1, 3, caret_col);
   }
 }
 
-int LineEdit::hit(int x0, int x) const {
+int LineEdit::hit(int x0, int x, int scale) const {
+  if (scale < 1) scale = 1;
   // the character boundary nearest to the tap
   int p = view, at = x0;
   while (p < len) {
     int px;
-    const int q = nextAt(buf, len, p, &px);
+    const int q = nextAt(buf, len, p, &px, scale);
     if (x < at + px / 2) break;
     at += px;
     p = q;

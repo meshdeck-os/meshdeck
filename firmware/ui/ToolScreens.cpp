@@ -7,7 +7,9 @@
 
 // ============================================================ Last heard
 
-#define LH_ROW_H 22
+// 22 at Normal; at Large / Huge the name gets a line of its own (see draw)
+static int lhRowH() { return txtList() == 1 ? 22 : 8 + 16 + 8 * txtSub(); }
+#define LH_ROW_H (lhRowH())
 #define LH_TOP   (STATUS_H + 14)
 #define LH_VIS   ((SCREEN_H - LH_TOP) / LH_ROW_H)
 static double distKm(double lat1, double lon1, double lat2, double lon2) {
@@ -26,7 +28,9 @@ void LastHeardScreen::draw() {
   c.setTextSize(1);
   c.setTextColor(C_FG_FAINT);
   c.setCursor(6, STATUS_H + 4);
-  c.print("station              age   snr  rssi  hops  dist");
+  const int ls = txtList(), ss = txtSub();
+  if (ls == 1) c.print("station              age   snr  rssi  hops  dist");
+  else c.print("station / type age snr rssi hops dist");
 
   int n = ui.heardCount();
   if (n == 0) {
@@ -59,10 +63,13 @@ void LastHeardScreen::draw() {
     c.fillRect(2, y, 3, LH_ROW_H - 2, tc);
 
     char nm[56];
-    Emo::fit(nm, sizeof(nm), e->name, 18 * 6);   // UTF-8: emoji names draw
+    // UTF-8: emoji names draw; a line of their own at Large / Huge
+    Emo::fit(nm, sizeof(nm), e->name, ls == 1 ? 18 * 6 : SCREEN_W - 10 - 18, ls);
     c.setTextColor(selected ? C_FG : C_FG);
     c.setCursor(10, y + 3);
+    c.setTextSize(ls);
     c.print(nm);
+    c.setTextSize(1);
 
     char ago[8];
     ui.fmtAgo(ago, sizeof(ago), e->at);
@@ -76,20 +83,34 @@ void LastHeardScreen::draw() {
     char hops[8];
     if (e->hops == 0xFF || e->hops == 0) strcpy(hops, "direct");
     else snprintf(hops, sizeof(hops), "%d", e->hops);
-    snprintf(line, sizeof(line), "%-5s %-5s %-5d %-5s %s",
-             ago, StrHelper::ftoa(e->snr4 / 4.0f), e->rssi, hops, dist);
-    c.setTextColor(C_FG_DIM);
-    c.setCursor(124, y + 3);
-    c.print(line);
-
+    const char* kind = e->type == ADV_TYPE_REPEATER ? "repeater" :
+                       e->type == ADV_TYPE_ROOM     ? "room" : "companion";
     float snr = e->snr4 / 4.0f;
     uint16_t qc = snr > 2 ? C_GREEN : snr > -8 ? C_YELLOW : C_RED;
     c.fillCircle(SCREEN_W - 10, y + LH_ROW_H / 2 - 1, 3, qc);
 
-    c.setTextColor(C_FG_FAINT);
-    c.setCursor(10, y + 12);
-    c.print(e->type == ADV_TYPE_REPEATER ? "repeater" :
-            e->type == ADV_TYPE_ROOM     ? "room" : "companion");
+    if (ls == 1) {
+      snprintf(line, sizeof(line), "%-5s %-5s %-5d %-5s %s",
+               ago, StrHelper::ftoa(e->snr4 / 4.0f), e->rssi, hops, dist);
+      c.setTextColor(C_FG_DIM);
+      c.setCursor(124, y + 3);
+      c.print(line);
+
+      c.setTextColor(C_FG_FAINT);
+      c.setCursor(10, y + 12);
+      c.print(kind);
+    } else {
+      // Large / Huge: everything else on one line under the name
+      char l2[64];
+      snprintf(line, sizeof(line), "%s %s %sdB %d %s %s", kind, ago,
+               StrHelper::ftoa(e->snr4 / 4.0f), e->rssi, hops, dist);
+      ellipsize(l2, (SCREEN_W - 10 - 18) / (6 * ss) + 1, line);
+      c.setTextColor(C_FG_DIM);
+      c.setCursor(10, y + 3 + 8 * ls + 2);
+      c.setTextSize(ss);
+      c.print(l2);
+      c.setTextSize(1);
+    }
   }
 
   // hint

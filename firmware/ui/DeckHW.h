@@ -52,6 +52,9 @@ public:
   // -- display --
   GFXcanvas16& cv() { return *_canvas; }
   void push();                              // blit canvas to panel
+  // Night theme: push() first turns every colour on the canvas that isn't
+  // already pure red (map tiles, images, fixed colours) into a dim red.
+  void setNightFilter(bool on) { _night = on; }
   void setBacklight(uint8_t level_0_255);
   uint8_t backlight() const { return _bl_level; }
   void displayOff();
@@ -125,6 +128,7 @@ private:
   SPIClass* _spi = nullptr;                 // HSPI shared bus (display + SD)
   Adafruit_ST7789* _tft = nullptr;
   GFXcanvas16* _canvas = nullptr;
+  bool _night = false;             // setNightFilter()
   uint8_t _touch_addr = 0;
   uint8_t _touch_map = 0;
   bool _kb_present = false;        // keyboard 0x55 ACKed at boot

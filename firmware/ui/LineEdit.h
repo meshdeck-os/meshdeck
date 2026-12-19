@@ -39,11 +39,12 @@ struct LineEdit {
 
   // Draw the line in a w px wide box at (x, y) (y = top of the 8 px text),
   // scrolled so the cursor stays in view. "<" / ">" in the margins show text
-  // hidden on either side. caret = draw the cursor bar.
+  // hidden on either side. caret = draw the cursor bar. scale = text size
+  // (the text is then 8 * scale px tall; the margin marks stay small).
   void draw(Adafruit_GFX& g, int x, int y, int w, uint16_t fg, uint16_t caret_col,
-            uint16_t mark_col, bool caret);
+            uint16_t mark_col, bool caret, int scale = 1);
   // The cursor offset for a tap at px x (as laid out by the last draw at x0).
-  int  hit(int x0, int x) const;
+  int  hit(int x0, int x, int scale = 1) const;
 
   static bool isCont(char c) { return ((uint8_t)c & 0xC0) == 0x80; }
   static int  chars(const char* s, int from, int to);   // characters in [from, to)

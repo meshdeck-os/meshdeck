@@ -421,7 +421,7 @@ void LockScreen::drawPad() {
     snprintf(m, sizeof(m), "Too many tries - wait %d s", w);
     centered(c, 76, 1, C_RED, m);
   } else if (_msg[0]) {
-    centered(c, 76, 1, _msg_col, _msg);
+    centered(c, 76, 1, Theme::remap(_msg_col), _msg);
   } else if (_phase == PH_PIN) {
     centered(c, 76, 1, C_FG_FAINT, "type the digits, or roll and click");
   }

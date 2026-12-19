@@ -4,33 +4,62 @@
 // RGB565 helpers
 #define RGB565(r, g, b) ((uint16_t)((((r) & 0xF8) << 8) | (((g) & 0xFC) << 3) | ((b) >> 3)))
 
-// MeshDeck dark theme
-#define C_BG          RGB565(10, 12, 16)     // near-black background
-#define C_BG_ALT      RGB565(22, 26, 34)     // cards / list rows
-#define C_BG_RAISED   RGB565(34, 40, 52)     // selected row / input bar
-#define C_FG          RGB565(230, 234, 240)  // primary text
-#define C_FG_DIM      RGB565(140, 148, 160)  // secondary text
-#define C_FG_FAINT    RGB565(80, 86, 98)     // hairlines, disabled
-#define C_ACCENT      RGB565(64, 156, 255)   // brand blue
-#define C_ACCENT_DK   RGB565(28, 74, 130)
-#define C_GREEN       RGB565(70, 200, 120)
-#define C_YELLOW      RGB565(240, 200, 70)
-#define C_ORANGE      RGB565(250, 150, 60)
-#define C_RED         RGB565(240, 90, 90)
-#define C_PURPLE      RGB565(180, 120, 240)
-#define C_CYAN        RGB565(80, 210, 220)
-#define C_PINK        RGB565(240, 120, 180)
+/*
+ * Colour themes (Settings > Display). The C_* names below read the live
+ * palette, so every screen follows the theme without its own code. Default
+ * is the original MeshDeck dark look, value for value. Sunlight is black on
+ * white with strong colours, for reading outdoors. Night is dim reds on black
+ * (DeckHW also turns anything else on screen, such as map tiles, into red).
+ *
+ * Rules for screen code: use the C_* names, not raw values, and never copy a
+ * C_* value into a static or a table at start-up (it would keep the colour of
+ * the theme at that moment): keep a pointer (&C_GREEN) or pick at draw time.
+ * Text on a coloured fill uses C_BG (dark on bright in Default and Night,
+ * white on strong colour in Sunlight), or C_ON_FILL where it was white.
+ */
+struct Palette {
+  uint16_t bg, bg_alt, bg_raised;          // background, cards / rows, selected row / input bar
+  uint16_t fg, fg_dim, fg_faint;           // primary, secondary text; hairlines / disabled
+  uint16_t accent, accent_dk;              // brand blue; dark blue selection fill
+  uint16_t green, yellow, orange, red, purple, cyan, pink;
+  uint16_t bub_in, bub_out, bub_out_txt;   // chat bubbles
+  uint16_t quote_out;                      // quote line on our own bubbles
+  uint16_t on_fill;                        // light text on a red / coloured badge
+  uint16_t hilite;                         // strongest contrast to bg: focus outlines
+  uint16_t map_bg, map_land, map_grid, map_city;
+  uint16_t names[8];                       // colour-coded usernames
+};
+extern Palette g_pal;
+
+#define C_BG          (g_pal.bg)           // near-black background
+#define C_BG_ALT      (g_pal.bg_alt)       // cards / list rows
+#define C_BG_RAISED   (g_pal.bg_raised)    // selected row / input bar
+#define C_FG          (g_pal.fg)           // primary text
+#define C_FG_DIM      (g_pal.fg_dim)       // secondary text
+#define C_FG_FAINT    (g_pal.fg_faint)     // hairlines, disabled
+#define C_ACCENT      (g_pal.accent)       // brand blue
+#define C_ACCENT_DK   (g_pal.accent_dk)
+#define C_GREEN       (g_pal.green)
+#define C_YELLOW      (g_pal.yellow)
+#define C_ORANGE      (g_pal.orange)
+#define C_RED         (g_pal.red)
+#define C_PURPLE      (g_pal.purple)
+#define C_CYAN        (g_pal.cyan)
+#define C_PINK        (g_pal.pink)
+#define C_ON_FILL     (g_pal.on_fill)      // white text on a coloured badge
+#define C_HILITE      (g_pal.hilite)       // white focus outline (black in Sunlight)
 
 // chat bubbles
-#define C_BUB_IN      RGB565(38, 44, 58)     // incoming bubble
-#define C_BUB_OUT     RGB565(30, 90, 160)    // outgoing bubble
-#define C_BUB_OUT_TXT RGB565(235, 240, 248)
+#define C_BUB_IN      (g_pal.bub_in)       // incoming bubble
+#define C_BUB_OUT     (g_pal.bub_out)      // outgoing bubble
+#define C_BUB_OUT_TXT (g_pal.bub_out_txt)
+#define C_QUOTE_OUT   (g_pal.quote_out)    // quote text on our own (blue) bubbles
 
 // map
-#define C_MAP_BG      RGB565(8, 10, 14)
-#define C_MAP_LAND    RGB565(60, 70, 88)     // coastline stroke
-#define C_MAP_GRID    RGB565(24, 28, 38)
-#define C_MAP_CITY    RGB565(120, 128, 142)
+#define C_MAP_BG      (g_pal.map_bg)
+#define C_MAP_LAND    (g_pal.map_land)     // coastline stroke
+#define C_MAP_GRID    (g_pal.map_grid)
+#define C_MAP_CITY    (g_pal.map_city)
 #define C_MAP_SELF    C_GREEN
 #define C_MAP_NODE    C_CYAN
 #define C_MAP_RPT     C_ORANGE
@@ -42,12 +71,33 @@
 #define C_TERM_ERR    C_RED
 #define C_TERM_IN     C_YELLOW
 
+// palette for colour-coded usernames
+#define NAME_COLORS   (g_pal.names)
+
+enum ThemeId : uint8_t { THEME_DEFAULT = 0, THEME_SUNLIGHT, THEME_NIGHT, THEME_COUNT };
+
+namespace Theme {
+void set(uint8_t id);              // switch the live palette (Display::apply does the rest)
+uint8_t id();
+const char* name(uint8_t id);
+// A colour stored earlier (Terminal lines, a status message) in any theme's
+// palette, as the same role in the current theme. Other colours pass through.
+uint16_t remap(uint16_t c);
+}
+
+// ---- text size (Settings > Display) ----
+// 0 Normal (the original 6x8 font), 1 Large, 2 Huge. The UI font is the GFX
+// 6x8 font at a whole-number scale, so:
+//   txtRead()  chat messages, compose box, toasts:  1 / 2 / 3
+//   txtList()  list rows (names, labels):           1 / 2 / 2
+//   txtSub()   second line of a list row:           1 / 1 / 2
+enum TextSize : uint8_t { TXT_NORMAL = 0, TXT_LARGE, TXT_HUGE, TXT_COUNT };
+extern uint8_t g_txt;
+static inline int txtRead() { return g_txt + 1; }
+static inline int txtList() { return g_txt ? 2 : 1; }
+static inline int txtSub()  { return g_txt >= TXT_HUGE ? 2 : 1; }
+
 // status bar
 #define STATUS_H      18
 #define SCREEN_W      320
 #define SCREEN_H      240
-
-// palette for colour-coded usernames
-static const uint16_t NAME_COLORS[8] = {
-  C_CYAN, C_GREEN, C_YELLOW, C_PURPLE, C_PINK, C_ORANGE, RGB565(120, 180, 255), RGB565(160, 220, 160)
-};

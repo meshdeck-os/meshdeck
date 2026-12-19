@@ -136,7 +136,7 @@ void SOSScreen::drawActive() {
   c.fillScreen(drill ? C_ORANGE : C_RED);
   ui.drawStatusBar(drill ? "SOS Drill" : "SOS Beacon");
   c.setTextSize(3);
-  c.setTextColor(0xFFFF);
+  c.setTextColor(C_ON_FILL);
   c.setCursor(drill ? (SCREEN_W - 5 * 18) / 2 : 120, 50);
   c.print(drill ? "DRILL" : "SOS");
   c.setTextSize(1);
@@ -297,16 +297,16 @@ void SOSScreen::drawForm() {
   const bool on_s = _sel == F_START, on_d = _sel == F_DRILL;
   c.fillRoundRect(SO_ROW_X, SO_BTN_Y, SO_START_W, SO_BTN_H, 6, have ? C_RED : C_BG_ALT);
   if (on_s) {
-    c.drawRoundRect(SO_ROW_X, SO_BTN_Y, SO_START_W, SO_BTN_H, 6, 0xFFFF);
-    c.drawRoundRect(SO_ROW_X + 1, SO_BTN_Y + 1, SO_START_W - 2, SO_BTN_H - 2, 5, 0xFFFF);
+    c.drawRoundRect(SO_ROW_X, SO_BTN_Y, SO_START_W, SO_BTN_H, 6, C_HILITE);
+    c.drawRoundRect(SO_ROW_X + 1, SO_BTN_Y + 1, SO_START_W - 2, SO_BTN_H - 2, 5, C_HILITE);
   }
   c.fillRoundRect(SO_DRILL_X, SO_BTN_Y, SO_DRILL_W, SO_BTN_H, 6, have ? C_ORANGE : C_BG_ALT);
   if (on_d) {
-    c.drawRoundRect(SO_DRILL_X, SO_BTN_Y, SO_DRILL_W, SO_BTN_H, 6, 0xFFFF);
-    c.drawRoundRect(SO_DRILL_X + 1, SO_BTN_Y + 1, SO_DRILL_W - 2, SO_BTN_H - 2, 5, 0xFFFF);
+    c.drawRoundRect(SO_DRILL_X, SO_BTN_Y, SO_DRILL_W, SO_BTN_H, 6, C_HILITE);
+    c.drawRoundRect(SO_DRILL_X + 1, SO_BTN_Y + 1, SO_DRILL_W - 2, SO_BTN_H - 2, 5, C_HILITE);
   }
   c.setTextSize(2);
-  c.setTextColor(have ? 0xFFFF : C_FG_FAINT);
+  c.setTextColor(have ? C_ON_FILL : C_FG_FAINT);
   c.setCursor(SO_ROW_X + (SO_START_W - 9 * 12) / 2, SO_BTN_Y + 9);
   c.print("Start SOS");
   c.setTextColor(have ? 0x0000 : C_FG_FAINT);
@@ -350,8 +350,8 @@ void SOSScreen::drawEnded() {
   for (int b = 0; b < 2; b++) {
     c.fillRoundRect(X[b], SO_END_BTN_Y, W[b], SO_BTN_H, 6, COL[b]);
     if (b == _end_sel) {
-      c.drawRoundRect(X[b], SO_END_BTN_Y, W[b], SO_BTN_H, 6, 0xFFFF);
-      c.drawRoundRect(X[b] + 1, SO_END_BTN_Y + 1, W[b] - 2, SO_BTN_H - 2, 5, 0xFFFF);
+      c.drawRoundRect(X[b], SO_END_BTN_Y, W[b], SO_BTN_H, 6, C_HILITE);
+      c.drawRoundRect(X[b] + 1, SO_END_BTN_Y + 1, W[b] - 2, SO_BTN_H - 2, 5, C_HILITE);
     }
     c.setTextColor(b == 0 ? 0x0000 : C_FG);
     c.setCursor(X[b] + (W[b] - (int)strlen(LBL[b]) * 6) / 2, SO_END_BTN_Y + 12);

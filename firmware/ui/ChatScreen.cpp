@@ -10,11 +10,17 @@
 #include <SPIFFS.h>
 #include <ctype.h>
 
+// The message box grows with the text size (Settings > Display): 22 px at
+// Normal, as before. CHAT_BOT moves up with it.
+#undef INPUT_H
+#undef CHAT_BOT
+#undef BUB_MAX_W
 #define TAB_H      16
-#define INPUT_H    22
+#define INPUT_H    (14 + 8 * txtRead())
 #define CHAT_TOP   (STATUS_H + 1 + TAB_H)
 #define CHAT_BOT   (SCREEN_H - INPUT_H)
 #define BUB_MAX_W  230
+#define BUB_MAX_W3 250      // Huge text: a little wider, ~13 characters a line
 // message bar, left to right: the typed text (with room for the "<"/">"
 // marks), the bytes-left counter (3 chars at most: limit 167, smallest 126)
 // and the emoji button
@@ -1842,7 +1848,6 @@ static int chipW(const ReactChip& ch, int cs) {
 #define DIV_EXTRA 14    // extra px taken by the "N new" divider
 #define QUOTE_H   11    // px of the quote line in a reply bubble
 #define QUOTE_IND 6     // quote text indent (after its bar)
-#define C_QUOTE_OUT RGB565(170, 195, 230)   // quote text on our own (blue) bubbles
 
 // A reply starts with "@[Name]", the mention form of the MeshCore phone app
 // (MeshDeck's Reply and tap-a-bubble write it too). Find what it answers: the
@@ -1876,8 +1881,11 @@ static bool replyQuote(UITask& ui, DeckThread* t, int i, const DeckMsg* m, char*
   return false;
 }
 
+// Message text: the text size (Settings > Display), but at least 2x while
+// the older "Large chat text" switch (#15) is on.
 static int chatTextSize(UITask& ui) {
-  return (ui.set.ui_flags & UIF_BIGTEXT) ? 2 : 1;   // Large chat text (#15)
+  const int s = txtRead();
+  return (ui.set.ui_flags & UIF_BIGTEXT) && s < 2 ? 2 : s;
 }
 
 static void layoutBubble(UITask& ui, GFXcanvas16& c, DeckThread* t, int i, const DeckMsg* m, int cs,
@@ -1887,7 +1895,11 @@ static void layoutBubble(UITask& ui, GFXcanvas16& c, DeckThread* t, int i, const
 
   // Truncated name, UTF-8 kept (the canvas draws emoji / accents)
   L.name[0] = 0;
-  if (L.show_name) Emo::fit(L.name, sizeof(L.name), m->sender, 14 * 6);
+  // (2x at Huge text: 12 letters wide, so the row stays inside the bubble)
+  if (L.show_name) {
+    if (txtSub() > 1) Emo::fit(L.name, sizeof(L.name), m->sender, 12 * 12, 2);
+    else Emo::fit(L.name, sizeof(L.name), m->sender, 14 * 6);
+  }
 
   // Reactions (chips along the bottom of the bubble)
   L.nchips = 0;
@@ -1919,11 +1931,13 @@ static void layoutBubble(UITask& ui, GFXcanvas16& c, DeckThread* t, int i, const
   // Collapsed identical repeats (#6): "x3" after the name
   L.rep[0] = 0;
   if (L.show_name && m->repeat >= 2) snprintf(L.rep, sizeof(L.rep), "x%u", (unsigned)m->repeat);
-  const int rep_w = L.rep[0] ? (int)strlen(L.rep) * 6 + 6 : 0;
+  const int ns = txtSub();                 // name row: 2x at Huge
+  const int rep_w = L.rep[0] ? (int)strlen(L.rep) * 6 * ns + 6 : 0;
+  const int max_w = cs >= 3 ? BUB_MAX_W3 : BUB_MAX_W;
 
   // Width first - height must use the *same* wrap width as drawRichText,
   // or multi-line text overflows into the next bubble.
-  int bub_w = BUB_MAX_W;
+  int bub_w = max_w;
 
   // Message text width in px per line (emoji are wider than a letter, UTF-8
   // letters narrower than their bytes); word-wrap may still add lines
@@ -1941,7 +1955,8 @@ static void layoutBubble(UITask& ui, GFXcanvas16& c, DeckThread* t, int i, const
 
   // Name row needs: pad + name + gap + sig + pad
   if (L.show_name) {
-    int name_row_w = 7 + Emo::width(L.name) + rep_w + 8 + (int)strlen(L.sig) * 6 + 7;
+    // hops / SNR stay 1x
+    int name_row_w = 7 + Emo::width(L.name, ns) + rep_w + 8 + (int)strlen(L.sig) * 6 + 7;
     if (want_w < name_row_w) want_w = name_row_w;
   }
   if (L.nchips) {
@@ -1959,7 +1974,7 @@ static void layoutBubble(UITask& ui, GFXcanvas16& c, DeckThread* t, int i, const
 
   if (want_w < bub_w) bub_w = want_w;
   if (bub_w < 40) bub_w = 40;
-  if (bub_w > BUB_MAX_W) bub_w = BUB_MAX_W;
+  if (bub_w > max_w) bub_w = max_w;
   L.bub_w = bub_w;
   if (L.quote[0]) {
     const int fit_px = bub_w - 14 - QUOTE_IND;
@@ -1974,7 +1989,7 @@ static void layoutBubble(UITask& ui, GFXcanvas16& c, DeckThread* t, int i, const
   const int text_h = measureRichTextHeight(c, L.text_max_w, m->text, cs);
   L.has_share = messageHasShare(m->text);
   // top pad 4 + text + bottom pad 4; name row + optional "tap to add" chip
-  int bub_h = text_h + 8 + (L.show_name ? 10 : 0) + (L.quote[0] ? QUOTE_H : 0) + (L.has_share ? 12 : 0) +
+  int bub_h = text_h + 8 + (L.show_name ? 8 * ns + 2 : 0) + (L.quote[0] ? QUOTE_H : 0) + (L.has_share ? 12 : 0) +
               L.chip_row;
   // Extra gap so wrapped last lines never kiss the next bubble
   if (bub_h < 18) bub_h = 18;
@@ -2382,22 +2397,24 @@ void ChatScreen::draw() {
 
       int ty = by + 4;
       if (show_name) {
-        c.setTextSize(1);
+        const int ns = txtSub();
+        c.setTextSize(ns);
         c.setTextColor(nameColor(m->sender));
         c.setCursor(bx + 7, ty);
         c.print(namebuf);
         if (rep[0]) {
           c.setTextColor(C_ACCENT);
-          c.setCursor(bx + 7 + Emo::width(namebuf) + 6, ty);
+          c.setCursor(bx + 7 + Emo::width(namebuf, ns) + 6, ty);
           c.print(rep);
         }
 
+        c.setTextSize(1);                    // hops / SNR stay 1x
         c.setTextColor(C_FG_FAINT);
         int rw = (int)strlen(sig) * 6;
-        c.setCursor(bx + bub_w - rw - 6, ty);
+        c.setCursor(bx + bub_w - rw - 6, ty + 4 * (ns - 1));
         c.print(sig);
 
-        ty += 10;
+        ty += 8 * ns + 2;
       }
 
       // Reply: a dim line with the message it answers, behind a bar
@@ -2640,8 +2657,11 @@ void ChatScreen::draw() {
     c.drawFastHLine(fx - 2, fy + 3, 5, C_FG_DIM);
     c.drawPixel(fx + 3, fy + 2, C_FG_DIM);
   }
+  const int ts = txtRead();                // message box text size
+  const int cty = CHAT_BOT + 7;            // top of the box's text (7 px pad)
+  c.setTextSize(ts);
 
-  c.setCursor(8, CHAT_BOT + 7);
+  c.setCursor(8, cty);
   // Room backlog: block compose hint while syncing
   bool room_sync = false;
   uint32_t sync_rem = 0;
@@ -2653,6 +2673,7 @@ void ChatScreen::draw() {
     }
   }
   if (room_sync) {
+    if (ts > 2) c.setTextSize(2);          // keep the seconds on screen
     c.setTextColor(C_YELLOW);
     char hint[44];
     snprintf(hint, sizeof(hint), "Syncing room... %us",
@@ -2660,7 +2681,9 @@ void ChatScreen::draw() {
     c.print(hint);
   } else if (_clen == 0) {
     c.setTextColor(C_FG_FAINT);
-    if (_pill_on)   // scrolled up: Enter / click jumps to the newest message
+    if (ts > 1)     // the long hints don't fit bigger text
+      c.print(t && t->kind == TK_CHANNEL ? "Message" : "Type a message");
+    else if (_pill_on)   // scrolled up: Enter / click jumps to the newest message
       c.print(t && t->kind == TK_CHANNEL
                   ? "Message  (click=newest)"
                   : "Type a message  (click=newest)");
@@ -2674,12 +2697,14 @@ void ChatScreen::draw() {
     const int left = composeLimit() - _clen;
     char cnt[8];
     snprintf(cnt, sizeof(cnt), "%d", left);
+    c.setTextSize(1);
     c.setTextColor(left <= 0 ? C_RED : left <= CNT_WARN ? C_YELLOW : C_FG_FAINT);
-    c.setCursor(CNT_R - (int)strlen(cnt) * 6, CHAT_BOT + 7);
+    c.setCursor(CNT_R - (int)strlen(cnt) * 6, cty + 4 * (ts - 1));
     c.print(cnt);
     LineEdit ed{_compose, (int)sizeof(_compose), _clen, _cur, _cview};
-    ed.draw(c, CMP_X, CHAT_BOT + 7, CMP_W, left < 0 ? C_RED : C_FG, C_ACCENT, C_FG_DIM, true);
+    ed.draw(c, CMP_X, cty, CMP_W, left < 0 ? C_RED : C_FG, C_ACCENT, C_FG_DIM, true, ts);
   }
+  c.setTextSize(1);
 
   // Overlays handled by early-return above - do not paint them here
 }
@@ -3121,7 +3146,7 @@ bool ChatScreen::touch(const TouchEvent& e) {
     }
     // message box: a tap in the typed text puts the cursor there
     if (e.y >= CHAT_BOT) {
-      if (_clen > 0) _cur = LineEdit{_compose, (int)sizeof(_compose), _clen, _cur, _cview}.hit(CMP_X, e.x);
+      if (_clen > 0) _cur = LineEdit{_compose, (int)sizeof(_compose), _clen, _cur, _cview}.hit(CMP_X, e.x, txtRead());
       return true;
     }
     // bubble tap: contact/channel share -> confirm; URL -> QR; else mention
