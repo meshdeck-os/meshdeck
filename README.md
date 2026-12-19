@@ -61,6 +61,10 @@ Rendered at the T-Deck's native 320×240 display resolution.
 - **Select many** (or long-press a row) to tick contacts and remove them with one confirm; "Remove not heard for N days" with a count first
 - Optional automatic clean-up of contacts not heard for 30/60/90 days (Settings, off by default) - never favourites or nicknamed contacts
 
+**Display**
+- Settings → Display: **Default**, **Sunlight** (black on white, for bright daylight) or **Night** (red only, to keep night vision - maps, emoji and QR codes too) theme, with a live preview
+- Text size **Normal**, **Large** or **Huge** for chat, lists, Settings, Home and pop-ups
+
 **Map**
 - Built-in offline vector map - no tile files or SD card needed
 - Worldwide coastlines + extra detail for UK/Europe, 285 city labels, 9 zoom levels
