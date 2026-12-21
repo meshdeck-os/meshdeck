@@ -4,7 +4,7 @@ Your own standalone MeshCore firmware for the **LilyGo T-Deck** — a free, open
 alternative to MeshOS, built on the MIT-licensed [MeshCore](https://github.com/meshcore-dev/MeshCore)
 stack. No licence fee, no serial number, fully yours to modify.
 
-Default preset is **868 MHz UK/EU** (MeshCore *EU/UK (Narrow)* — 869.618 MHz / BW 62.5 / SF 8 / CR 8), and a first-boot picker lets you set your node name and choose any regional preset.
+Works in **any region**: on first boot you set your node name and pick your region's MeshCore radio preset, including **USA / Canada (910.525 MHz)**, **EU/UK (869.618 MHz)**, Australia, New Zealand, EU 433 and more. Use a T-Deck made for your band (868 or 915 MHz). The default is *EU/UK (Narrow)*: 869.618 MHz / BW 62.5 / SF 8 / CR 8.
 
 ### Flash it in your browser
 
