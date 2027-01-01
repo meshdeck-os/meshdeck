@@ -34,6 +34,8 @@
 #include <HTTPClient.h>
 #include <SD.h>
 
+static void wifiBegin(const char* ssid, const char* pass);   // below, with wifiConnect()
+
 #define SETTINGS_FILE "/meshdeck_set.bin"
 #define SD_SETTINGS_FILE "/meshdeck/config.bin"   // SD backup, survives a flash wipe (#12)
 #define ROOM_CRED_FILE "/meshdeck_rooms.bin"
@@ -317,7 +319,7 @@ void UITask::begin(MyMesh* m, SensorManager* s, NodePrefs* p) {
 
   // WiFi: reconnect to the saved network on boot (T-Deck Plus)
   loadWifi();
-  if (_wifi_want && _wifi_ssid[0]) { WiFi.mode(WIFI_STA); WiFi.begin(_wifi_ssid, _wifi_pass); }
+  if (_wifi_want && _wifi_ssid[0]) wifiBegin(_wifi_ssid, _wifi_pass);
 
   store.begin();
   mutes.load();
@@ -3793,12 +3795,25 @@ void UITask::saveWifi() {
   f.close();
 }
 
+// Join the strongest access point with this SSID. The Arduino default
+// (WIFI_FAST_SCAN) joins the first one the scan finds, and the ESP32 never
+// roams, so on a mesh or multi-AP network the T-Deck could sit on a far AP
+// until the next restart: pings looked fine, but bigger transfers (the
+// Remote screen) lost packets and stalled for seconds. Scanning every
+// channel adds about a second to connecting. The setting goes into the
+// station config, so automatic reconnects after a drop use it too.
+static void wifiBegin(const char* ssid, const char* pass) {
+  WiFi.mode(WIFI_STA);
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+  WiFi.begin(ssid, pass);
+}
+
 void UITask::wifiConnect() {
   if (_wifi_ssid[0] == 0) { toast("Set a WiFi SSID first", C_YELLOW); return; }
   _wifi_want = true;
   saveWifi();
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(_wifi_ssid, _wifi_pass);
+  wifiBegin(_wifi_ssid, _wifi_pass);
   toast("WiFi: connecting...", C_CYAN);
   termLog(C_TERM_SYS, "WiFi connecting to %s", _wifi_ssid);
 }
